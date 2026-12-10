@@ -1,4 +1,6 @@
+import type { CheckList, CheckSummary } from '../../shared/checks'
 import type { CheckResult } from '../monitor/check'
+import { encodeCursor } from './cursor'
 
 export type SavedCheck = CheckResult & { id: number }
 
@@ -25,4 +27,75 @@ export function insertCheck(sql: SqlStorage, result: CheckResult): SavedCheck {
     )
     .one()
   return { id, ...result }
+}
+
+export type ListChecksParams = {
+  limit: number
+  // At most one of these is set. They hold saved IDs, exclusive.
+  beforeId?: number
+  afterId?: number
+  // `fromMs` is inclusive and `toMs` exclusive, on check time.
+  fromMs?: number
+  toMs?: number
+}
+
+type SummaryRow = {
+  id: number
+  target_url: string
+  checked_at_ms: number
+  status_code: number | null
+  duration_ms: number
+  outcome: CheckSummary['outcome']
+}
+
+const SUMMARY_COLUMNS =
+  'id, target_url, checked_at_ms, status_code, duration_ms, outcome'
+
+function toSummary(row: SummaryRow): CheckSummary {
+  return {
+    id: String(row.id),
+    cursor: encodeCursor(row.id),
+    targetUrl: row.target_url,
+    checkedAt: new Date(row.checked_at_ms).toISOString(),
+    statusCode: row.status_code,
+    durationMs: row.duration_ms,
+    outcome: row.outcome,
+  }
+}
+
+export function listChecks(
+  sql: SqlStorage,
+  { limit, beforeId, afterId, fromMs, toMs }: ListChecksParams,
+): CheckList {
+  const conditions: string[] = []
+  const values: number[] = []
+  // Only these fixed fragments enter the SQL text. Values are bound.
+  for (const [condition, value] of [
+    ['id < ?', beforeId],
+    ['id > ?', afterId],
+    ['checked_at_ms >= ?', fromMs],
+    ['checked_at_ms < ?', toMs],
+  ] as const) {
+    if (value === undefined) continue
+    conditions.push(condition)
+    values.push(value)
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  const direction = afterId === undefined ? 'DESC' : 'ASC'
+
+  // One extra row shows whether another page exists.
+  const rows = sql
+    .exec<SummaryRow>(
+      `SELECT ${SUMMARY_COLUMNS} FROM checks ${where}
+       ORDER BY id ${direction} LIMIT ?`,
+      ...values,
+      limit + 1,
+    )
+    .toArray()
+  const items = rows.slice(0, limit).map(toSummary)
+
+  return {
+    items,
+    nextCursor: rows.length > limit ? items[items.length - 1].cursor : null,
+  }
 }

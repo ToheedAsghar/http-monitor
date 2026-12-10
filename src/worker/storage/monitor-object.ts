@@ -1,7 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { CheckResult } from '../monitor/check'
 import { applyMigrations } from './migrations'
-import { insertCheck, type SavedCheck } from './queries'
+import {
+  insertCheck,
+  listChecks,
+  type ListChecksParams,
+  type SavedCheck,
+} from './queries'
 
 export class MonitorObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -13,6 +18,10 @@ export class MonitorObject extends DurableObject<Env> {
   // The insert commits on its own, so anything after it may announce the row.
   saveCheck(result: CheckResult): SavedCheck {
     return insertCheck(this.ctx.storage.sql, result)
+  }
+
+  listChecks(params: ListChecksParams) {
+    return listChecks(this.ctx.storage.sql, params)
   }
 }
 
