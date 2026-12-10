@@ -152,6 +152,9 @@ type CappedBody = {
   truncated: boolean
 }
 
+// Keeps a leading byte order mark, so stored text matches the bytes received.
+const DECODER_OPTIONS = { fatal: false, ignoreBOM: true }
+
 // Never holds more than the cap plus the chunk being read.
 async function readCapped(
   stream: ReadableStream<Uint8Array> | null,
@@ -181,14 +184,14 @@ async function readCapped(
 
   const decoded = await new Blob(chunks).arrayBuffer()
   // `stream` drops a character the cap cut in half instead of replacing it.
-  let text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(decoded, {
+  let text = new TextDecoder('utf-8', DECODER_OPTIONS).decode(decoded, {
     stream: overflowed,
   })
   // Replacement characters can make invalid input longer than the bytes read.
   const encoded = new TextEncoder().encode(text)
   const expanded = encoded.byteLength > cap
   if (expanded) {
-    text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+    text = new TextDecoder('utf-8', DECODER_OPTIONS).decode(
       encoded.subarray(0, cap),
       { stream: true },
     )
