@@ -190,7 +190,7 @@ async function readCapped(
       length += kept.byteLength
     }
   } catch (error) {
-    // A body that reached the cap already holds everything that gets stored.
+    // At the cap nothing more could be stored, so the body counts as read.
     if (length < cap) throw error
     cutShort = true
   } finally {
@@ -199,11 +199,11 @@ async function readCapped(
   }
 
   const decoded = await new Blob(chunks).arrayBuffer()
-  const unfinished = overflowed || cutShort
-  // `stream` drops a character cut in half instead of replacing it.
-  let text = new TextDecoder('utf-8', DECODER_OPTIONS).decode(decoded, {
-    stream: unfinished,
-  })
+  const decoder = new TextDecoder('utf-8', DECODER_OPTIONS)
+  // `stream` drops a character the cap cut in half instead of replacing it.
+  let text = decoder.decode(decoded, { stream: overflowed || cutShort })
+  // Flushing shows whether such a character was dropped, which omits bytes.
+  const droppedCharacter = cutShort && decoder.decode() !== ''
   // Replacement characters can make invalid input longer than the bytes read.
   const encoded = new TextEncoder().encode(text)
   const expanded = encoded.byteLength > cap
@@ -216,8 +216,8 @@ async function readCapped(
 
   return {
     text,
-    size: unfinished ? null : length,
-    truncated: overflowed || expanded,
+    size: overflowed || cutShort ? null : length,
+    truncated: overflowed || droppedCharacter || expanded,
   }
 }
 

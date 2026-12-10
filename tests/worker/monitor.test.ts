@@ -432,67 +432,156 @@ describe('runCheck when the body cannot be read', () => {
   })
 })
 
-describe('runCheck when the read fails with the cap already reached', () => {
-  function thenFails(...chunks: string[]) {
+describe('runCheck when reading is cut short at the cap', () => {
+  // Sends the chunks, then either never produces again or errors.
+  function cutShort(
+    ending: 'stalls' | 'errors',
+    chunks: (string | number[])[],
+    cancel = () => {},
+  ) {
+    const queue = chunks.map((chunk) =>
+      typeof chunk === 'string'
+        ? new TextEncoder().encode(chunk)
+        : new Uint8Array(chunk),
+    )
     return new ReadableStream<Uint8Array>({
       pull(controller) {
-        const chunk = chunks.shift()
-        if (chunk === undefined) controller.error(new Error('reset'))
-        else controller.enqueue(new TextEncoder().encode(chunk))
+        const next = queue.shift()
+        if (next) controller.enqueue(next)
+        else if (ending === 'errors') controller.error(new Error('reset'))
+        else return new Promise<void>(() => {})
       },
+      cancel,
     })
   }
 
+  // Lets a stalled read reach the timeout. An errored one has settled already.
+  async function finish(body: ReadableStream, status = 200) {
+    const pending = run(replying(body, { status }))
+    await vi.advanceTimersByTimeAsync(5000)
+    return pending
+  }
+
+  describe.each(['stalls', 'errors'] as const)(
+    'when the stream %s',
+    (ending) => {
+      it.each([
+        [200, 'success'],
+        [500, 'http_error'],
+      ])('classifies status %i as %s', async (status, outcome) => {
+        const body = cutShort(ending, ['12345678', '90123456'])
+
+        await expect(finish(body, status)).resolves.toMatchObject({
+          statusCode: status,
+          outcome,
+          responseBody: '1234567890123456',
+          responseSizeBytes: null,
+          responseTruncated: false,
+          errorMessage: null,
+        })
+      })
+
+      it('stays a read error one byte below the cap', async () => {
+        const body = cutShort(ending, ['123456789012345'])
+
+        await expect(finish(body)).resolves.toMatchObject({
+          outcome: 'response_read_error',
+          responseBody: null,
+          responseSizeBytes: null,
+          responseTruncated: false,
+        })
+      })
+
+      it('drops a character left incomplete at the cap', async () => {
+        // The first three of the four bytes of U+1F600.
+        const body = cutShort(ending, ['1234567890123', [0xf0, 0x9f, 0x98]])
+
+        await expect(finish(body)).resolves.toMatchObject({
+          outcome: 'success',
+          responseBody: '1234567890123',
+          responseSizeBytes: null,
+          responseTruncated: true,
+        })
+      })
+    },
+  )
+
+  it('cancels a reader stalled at the cap', async () => {
+    const cancel = vi.fn()
+
+    await finish(cutShort('stalls', ['1234567890123456'], cancel))
+
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
+describe('runCheck status boundaries', () => {
+  // The Response constructor refuses some of these, so fake the shape.
+  function answering(status: number) {
+    const response = {
+      status,
+      headers: new Headers(),
+      body: null,
+    } as unknown as Response
+    return stubFetch(async () => response)
+  }
+
   it.each([
+    [100, 'http_error'],
+    [199, 'http_error'],
     [200, 'success'],
-    [502, 'http_error'],
-  ])('classifies status %i as %s', async (status, outcome) => {
+    [299, 'success'],
+    [300, 'http_error'],
+    [599, 'http_error'],
+  ])('stores status %i as %s', async (status, outcome) => {
+    const result = await run(answering(status))
+
+    expect(result).toMatchObject({ statusCode: status, outcome })
+  })
+
+  it.each([99, 600])('does not store status %i', async (status) => {
+    const result = await run(answering(status))
+
+    expect(result).toMatchObject({
+      statusCode: null,
+      outcome: 'network_error',
+      errorMessage: 'Response had an invalid HTTP status code',
+    })
+  })
+})
+
+describe('runCheck stored text', () => {
+  const bom = [0xef, 0xbb, 0xbf]
+
+  it('keeps a byte order mark at the start of the body', async () => {
+    const result = await run(replying(streamOf(bom, 'a')))
+
+    expect(result).toMatchObject({
+      responseBody: '﻿a',
+      responseSizeBytes: 4,
+      responseTruncated: false,
+    })
+  })
+
+  it('keeps a leading byte order mark when trimming expanded text', async () => {
     const result = await run(
-      replying(thenFails('12345678', '90123456'), { status }),
+      replying(streamOf(bom, Array<number>(10).fill(0xff))),
     )
 
     expect(result).toMatchObject({
-      outcome,
-      statusCode: status,
-      responseBody: '1234567890123456',
-      responseSizeBytes: null,
-      responseTruncated: false,
-      errorMessage: null,
+      responseBody: '﻿' + '�'.repeat(4),
+      responseTruncated: true,
     })
   })
 
-  it('does the same when the body stalls until the timeout', async () => {
-    const stalled = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('1234567890123456'))
-      },
-    })
-    const pending = run(replying(stalled))
+  it('drops a four-byte character when the cap keeps three of its bytes', async () => {
+    // A replacement character would also fit, so trimming cannot hide it.
+    const result = await run(replying('1234567890123\u{1f600}'))
 
-    await vi.advanceTimersByTimeAsync(5000)
-
-    await expect(pending).resolves.toMatchObject({
-      outcome: 'success',
+    expect(result).toMatchObject({
+      responseBody: '1234567890123',
       responseSizeBytes: null,
-      responseTruncated: false,
-    })
-  })
-
-  it('drops a character whose remaining bytes never arrived', async () => {
-    const partial = new ReadableStream<Uint8Array>({
-      start(controller) {
-        // Sixteen bytes: the euro sign is cut after two of its three.
-        const bytes = new TextEncoder().encode('12345678901234€')
-        controller.enqueue(bytes.slice(0, 16))
-      },
-    })
-    const pending = run(replying(partial))
-
-    await vi.advanceTimersByTimeAsync(5000)
-
-    await expect(pending).resolves.toMatchObject({
-      responseBody: '12345678901234',
-      responseTruncated: false,
+      responseTruncated: true,
     })
   })
 })
