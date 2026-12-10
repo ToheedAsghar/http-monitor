@@ -61,7 +61,11 @@ export type CheckCreated = {
 export type ApiError = {
   error: {
     code:
-      'invalid_request' | 'not_found' | 'upgrade_required' | 'internal_error'
+      | 'invalid_request'
+      | 'not_found'
+      | 'upgrade_required'
+      | 'too_many_connections'
+      | 'internal_error'
     message: string
   }
 }

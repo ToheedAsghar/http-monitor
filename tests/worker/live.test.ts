@@ -1,4 +1,4 @@
-import { reset, runInDurableObject } from 'cloudflare:test'
+import { evictDurableObject, reset, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiError, CheckCreated, CheckList } from '../../src/shared/checks'
@@ -83,6 +83,36 @@ describe('GET /api/v1/live', () => {
   })
 })
 
+describe('connection limit', () => {
+  const upgrade = () =>
+    request('/api/v1/live', { headers: { Upgrade: 'websocket' } })
+
+  it('answers 503 at 100 sockets until one leaves', async () => {
+    const clients = []
+    for (let i = 0; i < 100; i++) clients.push(await connect())
+
+    const refused = await upgrade()
+
+    expect(refused.status).toBe(503)
+    expect(refused.webSocket).toBeNull()
+    expect(await refused.json<ApiError>()).toEqual({
+      error: {
+        code: 'too_many_connections',
+        message: 'Too many live connections. Try again later',
+      },
+    })
+
+    const { socket } = clients[0]
+    const closed = new Promise((resolve) =>
+      socket.addEventListener('close', resolve),
+    )
+    socket.close(1000)
+    await closed
+
+    await connect()
+  })
+})
+
 describe('live events', () => {
   it('sends the summary of a saved check, which is already readable', async () => {
     const client = await connect()
@@ -130,6 +160,26 @@ describe('live events', () => {
     expect((await event(client)).data.durationMs).toBe(7)
   })
 
+  it('keeps the saved row when the event cannot be built', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await connect()
+
+    // A valid integer for the column, but beyond what a Date can format.
+    const saved = await getMonitor(env).saveCheck({
+      ...result,
+      checkedAtMs: 8_700_000_000_000_000,
+    })
+
+    expect(saved.id).toBe(1)
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'live.delivery_failed',
+        checkId: 1,
+        errorName: 'RangeError',
+      }),
+    )
+  })
+
   it('saves and reaches the other sockets when one send fails', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const clients = [await connect(), await connect()]
@@ -168,16 +218,44 @@ describe('keepalive', () => {
     expect(await client.next()).toBe('pong')
   })
 
-  it('ignores other client messages', async () => {
-    const client = await connect()
+  it.each<[string, string | ArrayBuffer]>([
+    ['other text', 'hello'],
+    ['binary data', new ArrayBuffer(4)],
+  ])('closes a socket that sends %s with 1008', async (_, message) => {
+    const { socket } = await connect()
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener('close', resolve),
+    )
 
-    client.socket.send('hello')
+    socket.send(message)
+
+    expect((await closed).code).toBe(1008)
+    // Answer the close, as a browser would.
+    socket.close(1000)
+    await vi.waitFor(() =>
+      runInDurableObject(getMonitor(env), (_, state) => {
+        expect(state.getWebSockets()).toHaveLength(0)
+      }),
+    )
+  })
+
+  it('keeps sockets working after the object is evicted', async () => {
+    const client = await connect()
+    await runInDurableObject(getMonitor(env), (monitor) => {
+      Object.assign(monitor, { beforeEviction: true })
+    })
+
+    await evictDurableObject(getMonitor(env))
     client.socket.send('ping')
 
     expect(await client.next()).toBe('pong')
-    expect(await (await request('/api/v1/checks')).json()).toEqual({
-      items: [],
-      nextCursor: null,
+
+    const { id } = await getMonitor(env).saveCheck(result)
+
+    expect((await event(client)).data.id).toBe(String(id))
+    await runInDurableObject(getMonitor(env), (monitor) => {
+      // The instance was really replaced, so the socket outlived it.
+      expect(monitor).not.toHaveProperty('beforeEviction')
     })
   })
 
