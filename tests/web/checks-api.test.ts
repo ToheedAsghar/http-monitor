@@ -37,6 +37,18 @@ describe('fetchChecks', () => {
     await expect(fetchChecks({})).rejects.toThrow('Broke')
   })
 
+  it('says that a request timed out', async () => {
+    const timeout = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+    vi.stubGlobal('fetch', async () => {
+      timeout.abort()
+      throw new DOMException('signal timed out', 'TimeoutError')
+    })
+
+    await expect(fetchChecks({})).rejects.toThrow('The request timed out')
+    vi.restoreAllMocks()
+  })
+
   it('reports the status when the failure is not an API error', async () => {
     vi.stubGlobal('fetch', async () => new Response('<html>', { status: 502 }))
 

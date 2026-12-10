@@ -34,7 +34,7 @@ export type LiveChecksOptions = {
   isPageActive: () => boolean
 }
 
-function retryDelay(attempt: number): number {
+export function retryDelay(attempt: number): number {
   return Math.min(FIRST_RETRY_MS * 2 ** attempt, MAX_RETRY_MS)
 }
 
@@ -73,6 +73,8 @@ export function createLiveChecks(options: LiveChecksOptions) {
   // an event that failed to arrive would then be skipped for good.
   let cursor: string | null = null
   let historyReady = false
+  // The first history request failed, so events are no longer held for it.
+  let historyUnavailable = false
   let syncing: AbortController | null = null
   let buffer: CheckSummary[] = []
 
@@ -89,6 +91,8 @@ export function createLiveChecks(options: LiveChecksOptions) {
     options.onChecks(buffer)
     buffer = []
   }
+
+  const awaitingHistory = () => !historyReady && !historyUnavailable
 
   function closeSocket() {
     generation++
@@ -107,7 +111,7 @@ export function createLiveChecks(options: LiveChecksOptions) {
   function drop() {
     closeSocket()
     // Buffered rows are saved checks, so show them while disconnected.
-    if (historyReady) flush()
+    if (!awaitingHistory()) flush()
     options.onConnection('reconnecting')
     options.onSocketSettled()
     connectTimer = setTimeout(connect, retryDelay(connectAttempts++))
@@ -125,6 +129,7 @@ export function createLiveChecks(options: LiveChecksOptions) {
         pingTimer = setInterval(ping, PING_INTERVAL_MS)
         options.onSocketSettled()
         if (historyReady) void sync()
+        else if (historyUnavailable) options.onConnection('live')
       },
       message(data) {
         if (mine !== generation) return
@@ -135,7 +140,7 @@ export function createLiveChecks(options: LiveChecksOptions) {
         }
         const check = createdCheck(data)
         if (!check) return
-        if (!historyReady || syncing) buffer.push(check)
+        if (awaitingHistory() || syncing) buffer.push(check)
         else options.onChecks([check])
       },
       close() {
@@ -223,6 +228,13 @@ export function createLiveChecks(options: LiveChecksOptions) {
       cursor = page.items[0]?.cursor ?? null
       if (open) void sync()
       else flush()
+    },
+    // History could not be read. Show live rows meanwhile.
+    historyFailed() {
+      if (stopped || !awaitingHistory()) return
+      historyUnavailable = true
+      flush()
+      if (open) options.onConnection('live')
     },
     // The page became active again: check the socket without waiting.
     wake() {

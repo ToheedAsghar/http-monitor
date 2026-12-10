@@ -20,6 +20,8 @@ const CheckRow = memo(function CheckRow({ check }: { check: CheckSummary }) {
   const panelId = `check-${check.id}-detail`
   const time = formatTime.format(new Date(check.checkedAt))
   const ok = check.outcome === 'success'
+  // Two checks can share a time, so names carry the ID too.
+  const label = `check ${check.id} at ${time}`
 
   return (
     <>
@@ -40,14 +42,14 @@ const CheckRow = memo(function CheckRow({ check }: { check: CheckSummary }) {
             aria-controls={expanded ? panelId : undefined}
             onClick={() => setExpanded(!expanded)}
           >
-            Details<span className="visually-hidden"> for check at {time}</span>
+            Details<span className="visually-hidden"> for {label}</span>
           </button>
         </td>
       </tr>
       {expanded && (
         <tr id={panelId}>
           <td colSpan={4} className="detail">
-            <CheckDetailPanel id={check.id} />
+            <CheckDetailPanel id={check.id} label={label} />
           </td>
         </tr>
       )}

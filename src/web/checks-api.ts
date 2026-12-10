@@ -7,16 +7,24 @@ export type PageParams = { before?: string; after?: string }
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   // A hung request must fail, or catch-up would never be retried.
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-  const response = await fetch(url, {
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  })
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as ApiError | null
-    throw new Error(
-      body?.error?.message ?? `Request failed with status ${response.status}`,
-    )
+  try {
+    const response = await fetch(url, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as ApiError | null
+      throw new Error(
+        body?.error?.message ?? `Request failed with status ${response.status}`,
+      )
+    }
+    return (await response.json()) as T
+  } catch (error) {
+    // The browser's own wording for this does not help a reader.
+    if (timeout.aborted) {
+      throw new Error('The request timed out', { cause: error })
+    }
+    throw error
   }
-  return (await response.json()) as T
 }
 
 export function fetchChecks(

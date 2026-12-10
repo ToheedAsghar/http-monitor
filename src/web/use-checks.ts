@@ -4,6 +4,7 @@ import { fetchChecks } from './checks-api'
 import {
   createLiveChecks,
   openLiveSocket,
+  retryDelay,
   type Connection,
 } from './live-checks'
 import { checksReducer, initialChecks } from './merge-checks'
@@ -18,16 +19,41 @@ export function useChecks() {
   const [socketSettled, setSocketSettled] = useState(false)
   const live = useRef<ReturnType<typeof createLiveChecks>>(null)
 
+  // Kept across retries, when the query itself forgets the failure.
+  const [historyError, setHistoryError] = useState<string | null>(null)
+
   const history = useQuery({
     queryKey: HISTORY_KEY,
-    queryFn: ({ signal }) => fetchChecks({}, signal),
+    async queryFn({ signal }) {
+      try {
+        return await fetchChecks({}, signal)
+      } catch (error) {
+        if (!signal.aborted) {
+          setHistoryError((error as Error).message)
+          live.current?.historyFailed()
+        }
+        throw error
+      }
+    },
     enabled: socketSettled,
+    // Retried below, without end.
+    retry: false,
     // The socket and its catch-up keep the list current.
     staleTime: Infinity,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+
+  const { isError, errorUpdateCount, refetch } = history
+  useEffect(() => {
+    if (!isError) return
+    const timer = setTimeout(
+      () => void refetch(),
+      retryDelay(errorUpdateCount - 1),
+    )
+    return () => clearTimeout(timer)
+  }, [isError, errorUpdateCount, refetch])
 
   const older = useMutation({
     mutationFn: (before: string) => fetchChecks({ before }),
@@ -73,5 +99,5 @@ export function useChecks() {
     live.current?.historyLoaded(data)
   }, [data])
 
-  return { ...state, connection, history, older }
+  return { ...state, connection, history, historyError, older }
 }

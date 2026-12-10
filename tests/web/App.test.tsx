@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -84,6 +85,11 @@ const detail: CheckDetail = {
   responseTruncated: true,
   errorMessage: null,
 }
+
+const receive = (id: number) =>
+  socket().onmessage?.({
+    data: JSON.stringify({ type: 'check.created', data: check(id) }),
+  })
 
 const bodyRows = () => screen.getAllByRole('row').slice(1)
 
@@ -141,20 +147,107 @@ describe('history', () => {
     expect(bodyRows()).toHaveLength(1)
   })
 
-  it('offers a retry when history cannot be loaded', async () => {
-    replies['/api/v1/checks'] = [failure, { body: page([1]) }]
-    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+  it('keeps the retry button focused, then moves focus on success', async () => {
+    replies['/api/v1/checks'] = [failure]
     renderApp()
     await openSocket()
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Something went wrong')
-    await userEvent.click(
-      within(alert).getByRole('button', { name: 'Try again' }),
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    await userEvent.click(retry)
+    // Still failing: the same alert and button stay, and keep focus.
+    await vi.waitFor(() => expect(requested).toHaveLength(2))
+    await vi.waitFor(() =>
+      expect(retry.getAttribute('aria-disabled')).toBe('false'),
     )
+    expect(screen.getByRole('alert')).toBe(alert)
+    expect(document.activeElement).toBe(retry)
 
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    await userEvent.click(retry)
     await screen.findByRole('table')
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: 'Check history' }),
+    )
+  })
+
+  it('shows live rows and retries by itself while history fails', async () => {
+    vi.useFakeTimers()
+    replies['/api/v1/checks'] = [failure]
+    renderApp()
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    await act(async () => socket().onopen?.())
+    await act(async () => receive(2))
+    await act(() => vi.advanceTimersByTimeAsync(0))
+
+    expect(screen.getByText('Live updates connected.')).toBeDefined()
+    expect(bodyRows()).toHaveLength(1)
+    const alert = screen.getByRole('alert')
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    expect(requested).toHaveLength(2)
+    await act(() => vi.advanceTimersByTimeAsync(1_900))
+    expect(requested).toHaveLength(2)
+    expect(screen.getByRole('alert')).toBe(alert)
+
+    replies['/api/v1/checks'] = [{ body: page([2, 1]) }]
+    replies['/api/v1/checks?after=c2'] = [{ body: page([]) }]
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    await act(() => vi.advanceTimersByTimeAsync(10))
+
+    expect(requested.slice(2)).toEqual([
+      '/api/v1/checks',
+      '/api/v1/checks?after=c2',
+    ])
+    expect(bodyRows()).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('refetches failed history as soon as the socket reopens', async () => {
+    replies['/api/v1/checks'] = [failure]
+    renderApp()
+    await openSocket()
+    await screen.findByRole('alert')
+
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    await act(async () => socket().onclose?.())
+
+    // Sooner than the first backoff retry, which takes a second.
+    await screen.findByRole('table', {}, { timeout: 500 })
+  })
+
+  it('announces loading and empty in one live region', async () => {
+    replies['/api/v1/checks'] = [{ body: page([]) }]
+    renderApp()
+    const region = screen.getByText('Loading check history…')
+    expect(region.getAttribute('role')).toBe('status')
+    await openSocket()
+
+    await vi.waitFor(() =>
+      expect(region.textContent).toContain('No checks saved yet'),
+    )
+  })
+
+  it.each([
+    ['the page becomes visible', () => document, 'visibilitychange'],
+    ['the browser comes online', () => window, 'online'],
+  ])('reconnects at once when %s', async (_, target, type) => {
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+    await screen.findByText('Live updates connected.')
+    await act(async () => socket().onclose?.())
+
+    await act(async () => {
+      target().dispatchEvent(new Event(type))
+    })
+
+    expect(FakeWebSocket.all).toHaveLength(2)
   })
 
   it('keeps rows visible while reconnecting', async () => {
@@ -170,7 +263,7 @@ describe('history', () => {
     expect(bodyRows()).toHaveLength(1)
   })
 
-  it('loads older checks on request', async () => {
+  it('loads older checks and keeps focus after the last page', async () => {
     replies['/api/v1/checks'] = [{ body: page([3], 'c3') }]
     replies['/api/v1/checks?after=c3'] = [{ body: page([]) }]
     replies['/api/v1/checks?before=c3'] = [failure, { body: page([2, 1]) }]
@@ -185,7 +278,35 @@ describe('history', () => {
 
     await userEvent.click(button)
     await vi.waitFor(() => expect(bodyRows()).toHaveLength(3))
-    expect(screen.queryByRole('button', { name: 'Load older' })).toBeNull()
+    expect(button.textContent).toBe('No older checks')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('merges a live event that arrives while older checks load', async () => {
+    replies['/api/v1/checks'] = [{ body: page([3], 'c3') }]
+    replies['/api/v1/checks?after=c3'] = [{ body: page([]) }]
+    replies['/api/v1/checks?before=c3'] = [{ body: page([2, 1]) }]
+    renderApp()
+    await openSocket()
+    await screen.findByText('Live updates connected.')
+    const fetch = globalThis.fetch
+    let release = () => {}
+    vi.stubGlobal('fetch', async (url: string) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return fetch(url)
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load older' }))
+    await act(async () => receive(4))
+    expect(bodyRows()).toHaveLength(2)
+    await act(async () => release())
+
+    await vi.waitFor(() => expect(bodyRows()).toHaveLength(4))
+    const times = bodyRows().map((row) =>
+      row.querySelector('time')?.getAttribute('dateTime'),
+    )
+    expect(times).toEqual([4, 3, 2, 1].map((id) => check(id).checkedAt))
   })
 })
 
@@ -244,14 +365,35 @@ describe('row details', () => {
     expect(screen.getByText('No response body was recorded.')).toBeDefined()
   })
 
-  it('offers a retry when details cannot be loaded', async () => {
+  it('keeps focus through a failed and a successful retry', async () => {
     replies['/api/v1/checks/2'] = [failure]
     await expand()
 
-    await screen.findByText(/Could not load details/)
-    replies['/api/v1/checks/2'] = [{ body: detail }]
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    const alert = await screen.findByRole('alert')
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    await userEvent.click(retry)
+    await vi.waitFor(() =>
+      expect(retry.getAttribute('aria-disabled')).toBe('false'),
+    )
+    expect(screen.getByRole('alert')).toBe(alert)
+    expect(document.activeElement).toBe(retry)
 
-    expect(await screen.findByText(detail.requestJson)).toBeDefined()
+    replies['/api/v1/checks/2'] = [{ body: detail }]
+    await userEvent.click(retry)
+    const payload = await screen.findByText(detail.requestJson)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement?.contains(payload)).toBe(true)
+  })
+
+  it('names each payload region after its check', async () => {
+    replies['/api/v1/checks/2'] = [{ body: detail }]
+    await expand()
+
+    expect(
+      await screen.findByRole('region', { name: /^Request JSON, check 2 at/ }),
+    ).toBeDefined()
+    expect(
+      screen.getByRole('region', { name: /^Response body, check 2 at/ }),
+    ).toBeDefined()
   })
 })

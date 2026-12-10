@@ -150,6 +150,41 @@ describe('initial connection', () => {
   })
 })
 
+describe('failed history', () => {
+  it('releases buffered events and stops showing connecting', async () => {
+    const t = setup()
+    t.live.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.socket().open()
+    t.event(3)
+    t.live.historyFailed()
+
+    expect(t.ids()).toEqual([3])
+    expect(t.connections.at(-1)).toBe('live')
+    t.event(4)
+    expect(t.ids()).toEqual([4, 3])
+
+    // A later socket is live too, and history still sets the sync point.
+    t.socket().close()
+    await vi.advanceTimersByTimeAsync(1_000)
+    t.socket().open()
+    expect(t.connections.at(-1)).toBe('live')
+    expect(t.requests).toHaveLength(0)
+    t.live.historyLoaded(page([4, 3]))
+    expect(t.requests[0].params).toEqual({ after: 'c4' })
+  })
+
+  it('stays reconnecting when the socket is down too', async () => {
+    const t = setup()
+    t.live.start()
+    await vi.advanceTimersByTimeAsync(0)
+    t.socket().close()
+    t.live.historyFailed()
+
+    expect(t.connections.at(-1)).toBe('reconnecting')
+  })
+})
+
 describe('catch-up after a reconnect', () => {
   it('reads every page and keeps a live event received meanwhile', async () => {
     const t = await connected()
