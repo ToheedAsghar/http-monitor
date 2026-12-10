@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config'
 // https://vitest.dev/guide/projects
 export default defineConfig({
   test: {
-    projects: ['./vitest.worker.config.ts'],
+    projects: ['./vitest.worker.config.ts', './vitest.web.config.ts'],
     // Coverage is only configurable at the root. workerd needs Istanbul:
     // https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/
     coverage: {

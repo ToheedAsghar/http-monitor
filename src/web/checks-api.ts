@@ -1,0 +1,35 @@
+import type { ApiError, CheckDetail, CheckList } from '../shared/checks'
+
+const REQUEST_TIMEOUT_MS = 15_000
+
+export type PageParams = { before?: string; after?: string }
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  // A hung request must fail, or catch-up would never be retried.
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const response = await fetch(url, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as ApiError | null
+    throw new Error(
+      body?.error?.message ?? `Request failed with status ${response.status}`,
+    )
+  }
+  return (await response.json()) as T
+}
+
+export function fetchChecks(
+  params: PageParams,
+  signal?: AbortSignal,
+): Promise<CheckList> {
+  const query = new URLSearchParams(params).toString()
+  return getJson(`/api/v1/checks${query && `?${query}`}`, signal)
+}
+
+export function fetchCheck(
+  id: string,
+  signal?: AbortSignal,
+): Promise<CheckDetail> {
+  return getJson(`/api/v1/checks/${encodeURIComponent(id)}`, signal)
+}
