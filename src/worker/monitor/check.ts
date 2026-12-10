@@ -226,7 +226,7 @@ function discard(response: Response): void {
 }
 
 // Only a plain identifier is passed on, so no message or payload can leak.
-function safeName(error: unknown): string {
+export function safeName(error: unknown): string {
   const name = error instanceof Object && 'name' in error ? error.name : null
   return typeof name === 'string' && /^[A-Za-z]{1,40}$/.test(name)
     ? name
