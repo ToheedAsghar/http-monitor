@@ -431,3 +431,86 @@ describe('runCheck when the body cannot be read', () => {
     await expect(pending).resolves.toMatchObject(unread)
   })
 })
+
+describe('runCheck when reading is cut short at the cap', () => {
+  // Sends the chunks, then either never produces again or errors.
+  function cutShort(
+    ending: 'stalls' | 'errors',
+    chunks: (string | number[])[],
+    cancel = () => {},
+  ) {
+    const queue = chunks.map((chunk) =>
+      typeof chunk === 'string'
+        ? new TextEncoder().encode(chunk)
+        : new Uint8Array(chunk),
+    )
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = queue.shift()
+        if (next) controller.enqueue(next)
+        else if (ending === 'errors') controller.error(new Error('reset'))
+        else return new Promise<void>(() => {})
+      },
+      cancel,
+    })
+  }
+
+  // Lets a stalled read reach the timeout. An errored one has settled already.
+  async function finish(body: ReadableStream, status = 200) {
+    const pending = run(replying(body, { status }))
+    await vi.advanceTimersByTimeAsync(5000)
+    return pending
+  }
+
+  describe.each(['stalls', 'errors'] as const)(
+    'when the stream %s',
+    (ending) => {
+      it.each([
+        [200, 'success'],
+        [500, 'http_error'],
+      ])('classifies status %i as %s', async (status, outcome) => {
+        const body = cutShort(ending, ['12345678', '90123456'])
+
+        await expect(finish(body, status)).resolves.toMatchObject({
+          statusCode: status,
+          outcome,
+          responseBody: '1234567890123456',
+          responseSizeBytes: null,
+          responseTruncated: false,
+          errorMessage: null,
+        })
+      })
+
+      it('stays a read error one byte below the cap', async () => {
+        const body = cutShort(ending, ['123456789012345'])
+
+        await expect(finish(body)).resolves.toMatchObject({
+          outcome: 'response_read_error',
+          responseBody: null,
+          responseSizeBytes: null,
+          responseTruncated: false,
+        })
+      })
+
+      it('drops a character left incomplete at the cap', async () => {
+        // The first three of the four bytes of U+1F600.
+        const body = cutShort(ending, ['1234567890123', [0xf0, 0x9f, 0x98]])
+
+        await expect(finish(body)).resolves.toMatchObject({
+          outcome: 'success',
+          responseBody: '1234567890123',
+          responseSizeBytes: null,
+          responseTruncated: true,
+        })
+      })
+    },
+  )
+
+  it('cancels a reader stalled at the cap', async () => {
+    const cancel = vi.fn()
+
+    await finish(cutShort('stalls', ['1234567890123456'], cancel))
+
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})

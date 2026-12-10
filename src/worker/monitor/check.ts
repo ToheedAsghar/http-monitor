@@ -167,6 +167,7 @@ async function readCapped(
   const chunks: Uint8Array[] = []
   let length = 0
   let overflowed = false
+  let cutShort = false
   try {
     while (!overflowed) {
       const { done, value } = await Promise.race([reader.read(), expired])
@@ -177,16 +178,21 @@ async function readCapped(
       chunks.push(kept)
       length += kept.byteLength
     }
+  } catch (error) {
+    // At the cap nothing more could be stored, so the body counts as read.
+    if (length < cap) throw error
+    cutShort = true
   } finally {
     // Not awaited: a source may never settle its cancellation.
     reader.cancel().catch(() => {})
   }
 
   const decoded = await new Blob(chunks).arrayBuffer()
+  const decoder = new TextDecoder('utf-8', DECODER_OPTIONS)
   // `stream` drops a character the cap cut in half instead of replacing it.
-  let text = new TextDecoder('utf-8', DECODER_OPTIONS).decode(decoded, {
-    stream: overflowed,
-  })
+  let text = decoder.decode(decoded, { stream: overflowed || cutShort })
+  // Flushing shows whether such a character was dropped, which omits bytes.
+  const droppedCharacter = cutShort && decoder.decode() !== ''
   // Replacement characters can make invalid input longer than the bytes read.
   const encoded = new TextEncoder().encode(text)
   const expanded = encoded.byteLength > cap
@@ -199,8 +205,8 @@ async function readCapped(
 
   return {
     text,
-    size: overflowed ? null : length,
-    truncated: overflowed || expanded,
+    size: overflowed || cutShort ? null : length,
+    truncated: overflowed || droppedCharacter || expanded,
   }
 }
 
