@@ -19,7 +19,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite, typically `http://localhost:5173`. The current dashboard displays a notice that history is unavailable. Use a second terminal to invoke the scheduled handler manually. Substitute the actual dev server port if it differs.
+Open the URL printed by Vite, typically `http://localhost:5173`. The dashboard lists saved checks and their details. Use a second terminal to invoke the scheduled handler manually. Substitute the actual dev server port if it differs.
 
 ```sh
 curl 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'
