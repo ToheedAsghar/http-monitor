@@ -230,3 +230,204 @@ describe('runCheck without a response', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 })
+
+function streamOf(...chunks: (string | number[])[]) {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(
+          typeof chunk === 'string'
+            ? new TextEncoder().encode(chunk)
+            : new Uint8Array(chunk),
+        )
+      }
+      controller.close()
+    },
+  })
+}
+
+const byteLength = (text: string) => new TextEncoder().encode(text).byteLength
+
+describe('runCheck body cap (16 bytes)', () => {
+  it.each([
+    ['one byte under', ['123456789012345'], '123456789012345', 15],
+    ['exactly at', ['1234567890123456'], '1234567890123456', 16],
+    [
+      'at, across chunks,',
+      ['12345678', '90123456', ''],
+      '1234567890123456',
+      16,
+    ],
+  ])('keeps a body %s the cap', async (_, chunks, body, size) => {
+    const result = await run(replying(streamOf(...chunks)))
+
+    expect(result).toMatchObject({
+      responseBody: body,
+      responseSizeBytes: size,
+      responseTruncated: false,
+    })
+  })
+
+  it.each([
+    ['in one chunk', ['12345678901234567']],
+    ['in a later chunk', ['1234567890123456', '7']],
+    ['partway through a chunk', ['1234567890', '1234567890']],
+  ])('truncates a body that overflows %s', async (_, chunks) => {
+    const result = await run(replying(streamOf(...chunks), { status: 500 }))
+
+    expect(result).toMatchObject({
+      outcome: 'http_error',
+      responseBody: chunks.join('').slice(0, 16),
+      responseSizeBytes: null,
+      responseTruncated: true,
+    })
+  })
+
+  it('stops reading an endless body at the cap and cancels it', async () => {
+    const cancel = vi.fn()
+    let pulls = 0
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1
+        controller.enqueue(new TextEncoder().encode('abcdefgh'))
+      },
+      cancel,
+    })
+
+    const result = await run(replying(endless))
+
+    expect(result).toMatchObject({
+      outcome: 'success',
+      responseBody: 'abcdefghabcdefgh',
+      responseTruncated: true,
+    })
+    expect(pulls).toBeLessThan(6)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('decodes a character split across chunks', async () => {
+    // U+20AC is the three bytes e2 82 ac.
+    const result = await run(
+      replying(streamOf([0xe2], [0x82], [0xac], [0xef, 0xbb, 0xbf])),
+    )
+
+    expect(result).toMatchObject({
+      responseBody: '€﻿',
+      responseSizeBytes: 6,
+      responseTruncated: false,
+    })
+  })
+
+  it('drops a character split by the cap', async () => {
+    const result = await run(replying('12345678901234€'))
+
+    expect(result).toMatchObject({
+      responseBody: '12345678901234',
+      responseTruncated: true,
+    })
+  })
+
+  it('keeps stored text within the cap when invalid bytes expand', async () => {
+    // Each invalid byte decodes to U+FFFD, which is three bytes of UTF-8.
+    const result = await run(replying(streamOf(Array<number>(10).fill(0xff))))
+
+    expect(result).toMatchObject({
+      responseBody: '�'.repeat(5),
+      responseSizeBytes: 10,
+      responseTruncated: true,
+    })
+    expect(byteLength(result.responseBody!)).toBeLessThanOrEqual(16)
+  })
+})
+
+describe('runCheck when the body cannot be read', () => {
+  const unread = {
+    outcome: 'response_read_error',
+    responseBody: null,
+    responseContentType: 'text/plain',
+    responseSizeBytes: null,
+    responseTruncated: false,
+  }
+  const headers = { 'content-type': 'text/plain' }
+
+  it.each([200, 502])(
+    'keeps status %i and no partial body when the stream fails',
+    async (status) => {
+      let pulls = 0
+      const broken = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulls++ === 0) controller.enqueue(new Uint8Array([65]))
+          else controller.error(new Error('reset by peer token=hunter2'))
+        },
+      })
+
+      const result = await run(replying(broken, { status, headers }))
+
+      expect(result).toMatchObject({
+        ...unread,
+        statusCode: status,
+        errorMessage: 'Failed to read the response body',
+      })
+      expect(JSON.stringify(result)).not.toContain('hunter2')
+    },
+  )
+
+  it('times out a stalled body that ignores the abort signal', async () => {
+    const cancel = vi.fn()
+    const fetch = replying(new ReadableStream({ cancel }), { headers })
+    const pending = run(fetch)
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await expect(pending).resolves.toMatchObject({
+      ...unread,
+      statusCode: 200,
+      errorMessage: 'Timed out while reading the response body',
+    })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0]![1].signal!.aborted).toBe(true)
+  })
+
+  it('reports a timeout when the abort errors the stream', async () => {
+    const pending = run(
+      stubFetch(async (init) => {
+        const body = new ReadableStream({
+          start(controller) {
+            init.signal!.addEventListener('abort', () =>
+              controller.error(new DOMException('aborted', 'AbortError')),
+            )
+          },
+        })
+        return new Response(body, { headers })
+      }),
+    )
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await expect(pending).resolves.toMatchObject({
+      ...unread,
+      errorMessage: 'Timed out while reading the response body',
+    })
+  })
+
+  it('spends one timeout across headers and body', async () => {
+    let settled = false
+    const pending = run(
+      stubFetch(
+        () =>
+          new Promise<Response>((resolve) =>
+            setTimeout(
+              () => resolve(new Response(new ReadableStream(), { headers })),
+              4000,
+            ),
+          ),
+      ),
+    ).finally(() => (settled = true))
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+
+    await expect(pending).resolves.toMatchObject(unread)
+  })
+})

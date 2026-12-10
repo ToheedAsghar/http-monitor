@@ -1,11 +1,7 @@
 import type { MonitorConfig } from './config'
 
 export type CheckOutcome =
-  | 'success'
-  | 'http_error'
-  | 'timeout'
-  | 'network_error'
-  | 'response_read_error'
+  'success' | 'http_error' | 'timeout' | 'network_error' | 'response_read_error'
 
 // One row of the spec's `checks` table, without its ID.
 export type CheckResult = {
@@ -67,7 +63,7 @@ export async function runCheck(
 }
 
 async function attempt(
-  { targetUrl, timeoutMs }: MonitorConfig,
+  { targetUrl, timeoutMs, bodyCapBytes }: MonitorConfig,
   send: NonNullable<CheckDependencies['fetch']>,
   requestJson: string,
 ): Promise<ResponseFields> {
@@ -118,18 +114,90 @@ async function attempt(
       return failed('network_error', 'Response had an invalid HTTP status code')
     }
 
-    const body = await response.text()
+    const contentType = response.headers.get('content-type')
+    let body: CappedBody
+    try {
+      body = await readCapped(response.body, bodyCapBytes, expired)
+    } catch {
+      return {
+        statusCode: status,
+        outcome: 'response_read_error',
+        responseBody: null,
+        responseContentType: contentType,
+        responseSizeBytes: null,
+        responseTruncated: false,
+        errorMessage: controller.signal.aborted
+          ? 'Timed out while reading the response body'
+          : 'Failed to read the response body',
+      }
+    }
     return {
       statusCode: status,
       outcome: status >= 200 && status <= 299 ? 'success' : 'http_error',
-      responseBody: response.body ? body : null,
-      responseContentType: response.headers.get('content-type'),
-      responseSizeBytes: new TextEncoder().encode(body).byteLength,
-      responseTruncated: false,
+      responseBody: body.text,
+      responseContentType: contentType,
+      responseSizeBytes: body.size,
+      responseTruncated: body.truncated,
       errorMessage: null,
     }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+type CappedBody = {
+  text: string | null
+  // Null when reading stopped before the full size was known.
+  size: number | null
+  truncated: boolean
+}
+
+// Never holds more than the cap plus the chunk being read.
+async function readCapped(
+  stream: ReadableStream<Uint8Array> | null,
+  cap: number,
+  expired: Promise<never>,
+): Promise<CappedBody> {
+  if (!stream) return { text: null, size: 0, truncated: false }
+
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  let overflowed = false
+  try {
+    while (!overflowed) {
+      const { done, value } = await Promise.race([reader.read(), expired])
+      if (done) break
+      // A body exactly at the cap is read to its end before it counts as whole.
+      overflowed = value.byteLength > cap - length
+      const kept = value.slice(0, cap - length)
+      chunks.push(kept)
+      length += kept.byteLength
+    }
+  } finally {
+    // Not awaited: a source may never settle its cancellation.
+    reader.cancel().catch(() => {})
+  }
+
+  const decoded = await new Blob(chunks).arrayBuffer()
+  // `stream` drops a character the cap cut in half instead of replacing it.
+  let text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(decoded, {
+    stream: overflowed,
+  })
+  // Replacement characters can make invalid input longer than the bytes read.
+  const encoded = new TextEncoder().encode(text)
+  const expanded = encoded.byteLength > cap
+  if (expanded) {
+    text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+      encoded.subarray(0, cap),
+      { stream: true },
+    )
+  }
+
+  return {
+    text,
+    size: overflowed ? null : length,
+    truncated: overflowed || expanded,
   }
 }
 
