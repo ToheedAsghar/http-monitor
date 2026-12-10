@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import type { CheckResult } from '../monitor/check'
 import { applyMigrations } from './migrations'
 import {
+  getCheck,
   insertCheck,
   listChecks,
   type ListChecksParams,
@@ -22,6 +23,10 @@ export class MonitorObject extends DurableObject<Env> {
 
   listChecks(params: ListChecksParams) {
     return listChecks(this.ctx.storage.sql, params)
+  }
+
+  getCheck(id: number) {
+    return getCheck(this.ctx.storage.sql, id)
   }
 }
 

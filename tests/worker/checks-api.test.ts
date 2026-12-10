@@ -1,7 +1,12 @@
 import { reset } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { ApiError, CheckList, CheckSummary } from '../../src/shared/checks'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  ApiError,
+  CheckDetail,
+  CheckList,
+  CheckSummary,
+} from '../../src/shared/checks'
 import worker from '../../src/worker/index'
 import type { CheckResult } from '../../src/worker/monitor/check'
 import { getMonitor } from '../../src/worker/storage/monitor-object'
@@ -222,4 +227,107 @@ describe('GET /api/v1/checks', () => {
 
     expect((await response.json<ApiError>()).error.message).toContain('limit')
   })
+})
+
+describe('GET /api/v1/checks/:id', () => {
+  async function detail(id: string) {
+    const response = await request(`/api/v1/checks/${id}`)
+    expect(response.status).toBe(200)
+    return response.json<CheckDetail>()
+  }
+
+  it('returns the summary with the payloads of a successful check', async () => {
+    await getMonitor(env).saveCheck({ ...success, responseTruncated: true })
+    const [item] = (await list()).items
+
+    expect(await detail('1')).toEqual({
+      ...item,
+      requestJson: success.requestJson,
+      responseBody: 'hello',
+      responseContentType: 'text/plain',
+      responseSizeBytes: 5,
+      responseTruncated: true,
+      errorMessage: null,
+    })
+  })
+
+  it('returns the error of a check that timed out', async () => {
+    await getMonitor(env).saveCheck({
+      ...success,
+      outcome: 'timeout',
+      statusCode: null,
+      responseBody: null,
+      responseContentType: null,
+      responseSizeBytes: null,
+      errorMessage: 'Request timed out',
+    })
+
+    expect(await detail('1')).toMatchObject({
+      outcome: 'timeout',
+      statusCode: null,
+      requestJson: success.requestJson,
+      responseBody: null,
+      responseContentType: null,
+      responseSizeBytes: null,
+      responseTruncated: false,
+      errorMessage: 'Request timed out',
+    })
+  })
+
+  it('returns 404 for an unknown ID', async () => {
+    await seed([T0])
+
+    const response = await request('/api/v1/checks/2')
+
+    expect(response.status).toBe(404)
+    expect(await response.json<ApiError>()).toEqual({
+      error: { code: 'not_found', message: 'Check not found' },
+    })
+  })
+
+  it.each(['0', '-1', '01', '1.0', '1e3', 'abc', '99999999999999999999'])(
+    'rejects the ID %s',
+    async (id) => {
+      const response = await request(`/api/v1/checks/${id}`)
+
+      expect(response.status).toBe(400)
+      expect(await response.json<ApiError>()).toEqual({
+        error: { code: 'invalid_request', message: expect.any(String) },
+      })
+    },
+  )
+})
+
+describe('unexpected storage errors', () => {
+  const fail = async () => {
+    throw new Error('disk full at /secret/path')
+  }
+  const failing = {
+    ...env,
+    MONITOR: { getByName: () => ({ listChecks: fail, getCheck: fail }) },
+  } as unknown as Env
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each(['/api/v1/checks', '/api/v1/checks/1'])(
+    'answers %s with a safe 500 and logs the failure',
+    async (path) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const response = await request(path, failing)
+
+      expect(response.status).toBe(500)
+      expect(await response.json<ApiError>()).toEqual({
+        error: { code: 'internal_error', message: 'Something went wrong' },
+      })
+      expect(error).toHaveBeenCalledWith({
+        event: 'api.failed',
+        path,
+        errorName: 'Error',
+      })
+      expect(JSON.stringify(error.mock.calls)).not.toContain('secret')
+    },
+  )
 })

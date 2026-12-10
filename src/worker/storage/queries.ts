@@ -1,4 +1,4 @@
-import type { CheckList, CheckSummary } from '../../shared/checks'
+import type { CheckDetail, CheckList, CheckSummary } from '../../shared/checks'
 import type { CheckResult } from '../monitor/check'
 import { encodeCursor } from './cursor'
 
@@ -97,5 +97,37 @@ export function listChecks(
   return {
     items,
     nextCursor: rows.length > limit ? items[items.length - 1].cursor : null,
+  }
+}
+
+type DetailRow = SummaryRow & {
+  request_json: string
+  response_body: string | null
+  response_content_type: string | null
+  response_size_bytes: number | null
+  response_truncated: number
+  error_message: string | null
+}
+
+export function getCheck(sql: SqlStorage, id: number): CheckDetail | null {
+  const [row] = sql
+    .exec<DetailRow>(
+      `SELECT ${SUMMARY_COLUMNS}, request_json, response_body,
+          response_content_type, response_size_bytes, response_truncated,
+          error_message
+       FROM checks WHERE id = ?`,
+      id,
+    )
+    .toArray()
+  if (!row) return null
+
+  return {
+    ...toSummary(row),
+    requestJson: row.request_json,
+    responseBody: row.response_body,
+    responseContentType: row.response_content_type,
+    responseSizeBytes: row.response_size_bytes,
+    responseTruncated: row.response_truncated === 1,
+    errorMessage: row.error_message,
   }
 }

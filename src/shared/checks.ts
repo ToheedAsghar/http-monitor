@@ -37,6 +37,20 @@ export type CheckList = {
   nextCursor: string | null
 }
 
+// `GET /api/v1/checks/:id`
+export type CheckDetail = CheckSummary & {
+  // The JSON text that was sent, exactly as sent.
+  requestJson: string
+  // Null when no body was received or it could not be read.
+  responseBody: string | null
+  responseContentType: string | null
+  // Size of the full body. Null when it was never measured.
+  responseSizeBytes: number | null
+  // True when the byte cap left part of the body out of `responseBody`.
+  responseTruncated: boolean
+  errorMessage: string | null
+}
+
 // Sent over `/api/v1/live` after a check is saved.
 export type CheckCreated = {
   type: 'check.created'
