@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "http-monitor",
+  "main": "./src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  // https://developers.cloudflare.com/workers/vite-plugin/reference/static-assets/
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
+  },
+  // https://developers.cloudflare.com/workers/configuration/cron-triggers/ (UTC)
+  "triggers": {
+    "crons": ["*/5 * * * *"],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "MONITOR", "class_name": "MonitorObject" }],
+  },
+  // https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/
+  "exports": {
+    "MonitorObject": { "type": "durable-object", "storage": "sqlite" },
+  },
+  "vars": {
+    "TARGET_URL": "https://httpbin.org/anything",
+    "TIMEOUT_MS": "5000",
+    "BODY_CAP_BYTES": "65536",
+  },
+  "observability": {
+    "enabled": true,
+  },
+}

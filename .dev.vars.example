@@ -1,0 +1,4 @@
+# Nonsecret defaults, matching "vars" in wrangler.jsonc. Copy to .dev.vars to override locally.
+TARGET_URL=https://httpbin.org/anything
+TIMEOUT_MS=5000
+BODY_CAP_BYTES=65536
