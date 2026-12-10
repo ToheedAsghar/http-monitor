@@ -2,7 +2,7 @@
 
 Techmanion full-stack take-home assessment. The goal is a dashboard that checks `https://httpbin.org/anything` every five minutes, sends fresh randomized JSON with each request, and shows saved results live. Reviewers can inspect past responses and recover missed rows after a browser disconnect.
 
-**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite. The history API, history view, live updates, and the automated CI and deployment workflow are pending.
+**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite, and the REST API serves history and check details. The history view, live updates, and the automated CI and deployment workflow are pending.
 
 **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Live demo:** Cloudflare Workers free tier, deployment pending.
 
@@ -72,13 +72,17 @@ The scheduled Worker will own the outbound check. One Durable Object will own st
 
 References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [React and Vite on Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/react/) · [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
 
-### Planned REST and WebSocket contract
+### REST and WebSocket contract
+
+The two `checks` routes are available. The live route is planned. Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
 
 | Endpoint                 | Purpose                                                                                                                                                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, reconnect catch-up with `after`, and optional ISO 8601 `from` and `to` filters. Default to 50 rows and cap each page at 100. |
 | `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                                                     |
 | `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary.                                                                                                               |
+
+The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined, `from` is inclusive, `to` is exclusive, and both need a time zone. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, and `500` for an unexpected failure.
 
 Summaries carry an ID, opaque cursor, target URL, check time, status, duration, and outcome. The browser will open the socket first and buffer live events while fetching initial history or paging through records after its last synced cursor. It will then merge the two sources by ID. The browser uses the socket for live updates and uses REST for history, details, and reconnect recovery.
 
