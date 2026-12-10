@@ -58,6 +58,10 @@ h3 {
   font-weight: 600;
 }
 
+.notice button {
+  color: var(--color-text);
+}
+
 .notice p {
   margin: 0 0 0.5rem;
 }
