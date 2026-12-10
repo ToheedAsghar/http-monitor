@@ -1,4 +1,10 @@
 import { DurableObject } from 'cloudflare:workers'
+import { applyMigrations } from './migrations'
 
-// Binding target for the SQLite-backed object. The schema is added with persistence.
-export class MonitorObject extends DurableObject<Env> {}
+export class MonitorObject extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    // No request reaches the object until the schema is current.
+    ctx.blockConcurrencyWhile(async () => applyMigrations(ctx.storage))
+  }
+}
