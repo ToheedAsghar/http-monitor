@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
+import type { CheckResult } from '../monitor/check'
 import { applyMigrations } from './migrations'
+import { insertCheck, type SavedCheck } from './queries'
 
 export class MonitorObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -7,4 +9,14 @@ export class MonitorObject extends DurableObject<Env> {
     // No request reaches the object until the schema is current.
     ctx.blockConcurrencyWhile(async () => applyMigrations(ctx.storage))
   }
+
+  // The insert commits on its own, so anything after it may announce the row.
+  saveCheck(result: CheckResult): SavedCheck {
+    return insertCheck(this.ctx.storage.sql, result)
+  }
+}
+
+// One object holds the whole history.
+export function getMonitor(env: Env) {
+  return env.MONITOR.getByName('monitor')
 }
