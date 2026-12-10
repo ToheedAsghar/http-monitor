@@ -514,3 +514,74 @@ describe('runCheck when reading is cut short at the cap', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 })
+
+describe('runCheck status boundaries', () => {
+  // The Response constructor refuses some of these, so fake the shape.
+  function answering(status: number) {
+    const response = {
+      status,
+      headers: new Headers(),
+      body: null,
+    } as unknown as Response
+    return stubFetch(async () => response)
+  }
+
+  it.each([
+    [100, 'http_error'],
+    [199, 'http_error'],
+    [200, 'success'],
+    [299, 'success'],
+    [300, 'http_error'],
+    [599, 'http_error'],
+  ])('stores status %i as %s', async (status, outcome) => {
+    const result = await run(answering(status))
+
+    expect(result).toMatchObject({ statusCode: status, outcome })
+  })
+
+  it.each([99, 600])('does not store status %i', async (status) => {
+    const result = await run(answering(status))
+
+    expect(result).toMatchObject({
+      statusCode: null,
+      outcome: 'network_error',
+      errorMessage: 'Response had an invalid HTTP status code',
+    })
+  })
+})
+
+describe('runCheck stored text', () => {
+  const bom = [0xef, 0xbb, 0xbf]
+
+  it('keeps a byte order mark at the start of the body', async () => {
+    const result = await run(replying(streamOf(bom, 'a')))
+
+    expect(result).toMatchObject({
+      responseBody: '﻿a',
+      responseSizeBytes: 4,
+      responseTruncated: false,
+    })
+  })
+
+  it('keeps a leading byte order mark when trimming expanded text', async () => {
+    const result = await run(
+      replying(streamOf(bom, Array<number>(10).fill(0xff))),
+    )
+
+    expect(result).toMatchObject({
+      responseBody: '﻿' + '�'.repeat(4),
+      responseTruncated: true,
+    })
+  })
+
+  it('drops a four-byte character when the cap keeps three of its bytes', async () => {
+    // A replacement character would also fit, so trimming cannot hide it.
+    const result = await run(replying('1234567890123\u{1f600}'))
+
+    expect(result).toMatchObject({
+      responseBody: '1234567890123',
+      responseSizeBytes: null,
+      responseTruncated: true,
+    })
+  })
+})
