@@ -38,6 +38,11 @@ describe('migrations', () => {
       expect(schemaNames(storage.sql)).toEqual(
         expect.arrayContaining(['checks', 'checks_checked_at_idx']),
       )
+      expect(
+        storage.sql
+          .exec("SELECT name FROM pragma_index_info('checks_checked_at_idx')")
+          .toArray(),
+      ).toEqual([{ name: 'checked_at_ms' }])
     })
   })
 
@@ -146,6 +151,18 @@ describe('saveCheck', () => {
         0, 1,
       ])
     })
+  })
+
+  it('does not reuse the ID of a deleted row', async () => {
+    const monitor = objectNamed('no-reuse')
+    const first = await monitor.saveCheck(base)
+    await runInDurableObject(monitor, (_, { storage }) => {
+      storage.sql.exec('DELETE FROM checks WHERE id = ?', first.id)
+    })
+
+    const second = await monitor.saveCheck(base)
+
+    expect(second.id).toBeGreaterThan(first.id)
   })
 
   it('stores a body at the largest allowed cap', async () => {
@@ -301,7 +318,7 @@ describe('scheduled handler', () => {
     expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         outcome: 'network_error',
-        errorName: 'TypeError',
+        fetchErrorName: 'TypeError',
       }),
     )
     expect(logged()).not.toContain('hunter2')
@@ -336,13 +353,13 @@ describe('scheduled handler', () => {
   })
 
   it('fails and logs when the result cannot be saved', async () => {
-    fetch.mockResolvedValue(new Response('private body'))
+    fetch.mockRejectedValue(new TypeError('connect failed'))
     const failing = {
       ...testEnv,
       MONITOR: {
         getByName: () => ({
           saveCheck: async () => {
-            throw new Error('disk full')
+            throw new RangeError('disk full for token=hunter2')
           },
         }),
       },
@@ -355,7 +372,9 @@ describe('scheduled handler', () => {
         event: 'check.failed',
         errorCategory: 'storage',
         targetUrl: loggedUrl,
-        outcome: 'success',
+        outcome: 'network_error',
+        errorName: 'RangeError',
+        fetchErrorName: 'TypeError',
       }),
     )
     expect(log).not.toHaveBeenCalled()
