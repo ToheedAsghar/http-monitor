@@ -1,11 +1,17 @@
-import { runInDurableObject } from 'cloudflare:test'
+import {
+  createScheduledController,
+  reset,
+  runInDurableObject,
+} from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import worker from '../../src/worker/index'
 import type { CheckOutcome, CheckResult } from '../../src/worker/monitor/check'
 import {
   applyMigrations,
   MIGRATIONS,
 } from '../../src/worker/storage/migrations'
+import { getMonitor } from '../../src/worker/storage/monitor-object'
 import { insertCheck } from '../../src/worker/storage/queries'
 
 // Each name is its own object with its own database.
@@ -205,5 +211,128 @@ describe('checks constraints', () => {
         storage.sql.exec('UPDATE checks SET response_truncated = 2'),
       ).toThrow(/SQLITE_CONSTRAINT/)
     })
+  })
+})
+
+describe('scheduled handler', () => {
+  const targetUrl = 'https://target.test/anything?token=hunter2'
+  const testEnv = { ...env, TARGET_URL: targetUrl } as unknown as Env
+  // The query string may carry a credential, so logs leave it out.
+  const loggedUrl = 'https://target.test/anything'
+  const fetch = vi.fn<typeof globalThis.fetch>()
+
+  const log = vi.fn()
+  const error = vi.fn()
+
+  beforeEach(() => {
+    // Every outbound request goes to the stub, never the network.
+    vi.stubGlobal('fetch', fetch)
+    vi.spyOn(console, 'log').mockImplementation(log)
+    vi.spyOn(console, 'error').mockImplementation(error)
+  })
+
+  afterEach(async () => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    fetch.mockReset()
+    log.mockReset()
+    error.mockReset()
+    await reset()
+  })
+
+  const invoke = (bindings: Env = testEnv) =>
+    worker.scheduled(createScheduledController(), bindings)
+
+  const savedRows = () =>
+    runInDurableObject(getMonitor(env), (_, { storage }) => rows(storage.sql))
+
+  const logged = () => JSON.stringify([log.mock.calls, error.mock.calls])
+
+  it('saves the result and logs its ID without payloads', async () => {
+    fetch.mockResolvedValue(new Response('private body', { status: 503 }))
+
+    await invoke()
+
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(await savedRows()).toEqual([
+      expect.objectContaining({
+        id: 1,
+        target_url: targetUrl,
+        outcome: 'http_error',
+        status_code: 503,
+        response_body: 'private body',
+      }),
+    ])
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'check.saved',
+        checkId: 1,
+        targetUrl: loggedUrl,
+        outcome: 'http_error',
+        statusCode: 503,
+      }),
+    )
+    expect(logged()).not.toMatch(/private body|hunter2|http-monitor/)
+  })
+
+  it('saves a check that never got a response', async () => {
+    fetch.mockRejectedValue(new TypeError('connect failed'))
+
+    await invoke()
+
+    expect(await savedRows()).toEqual([
+      expect.objectContaining({ outcome: 'network_error', status_code: null }),
+    ])
+  })
+
+  it.each([
+    ['TIMEOUT_MS', { TIMEOUT_MS: 'soon' }, loggedUrl],
+    [
+      'TARGET_URL with credentials',
+      { TARGET_URL: 'https://admin:hunter2@target.test/anything' },
+      loggedUrl,
+    ],
+    ['an unparseable TARGET_URL', { TARGET_URL: 'hunter2' }, null],
+  ])('fails and logs on invalid %s', async (_, invalid, url) => {
+    await expect(
+      invoke({ ...testEnv, ...invalid } as unknown as Env),
+    ).rejects.toThrow(/TIMEOUT_MS|TARGET_URL/)
+
+    expect(fetch).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'check.failed',
+        errorCategory: 'config',
+        targetUrl: url,
+      }),
+    )
+    expect(logged()).not.toContain('hunter2')
+  })
+
+  it('fails and logs when the result cannot be saved', async () => {
+    fetch.mockResolvedValue(new Response('private body'))
+    const failing = {
+      ...testEnv,
+      MONITOR: {
+        getByName: () => ({
+          saveCheck: async () => {
+            throw new Error('disk full')
+          },
+        }),
+      },
+    } as unknown as Env
+
+    await expect(invoke(failing)).rejects.toThrow('disk full')
+
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'check.failed',
+        errorCategory: 'storage',
+        targetUrl: loggedUrl,
+        outcome: 'success',
+      }),
+    )
+    expect(log).not.toHaveBeenCalled()
+    expect(logged()).not.toMatch(/private body|hunter2/)
   })
 })

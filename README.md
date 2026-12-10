@@ -2,7 +2,7 @@
 
 Techmanion full-stack take-home assessment. The goal is a dashboard that checks `https://httpbin.org/anything` every five minutes, sends fresh randomized JSON with each request, and shows saved results live. Reviewers can inspect past responses and recover missed rows after a browser disconnect.
 
-**Current status:** The React shell, Cloudflare Worker configuration, and local scheduled-handler scaffold are in place in bootstrap commit `d82d419`. The scaffold logs each invocation. Outbound requests, saved history, live updates, and the automated test and deployment workflow are pending.
+**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite. The history API, history view, live updates, and the automated CI and deployment workflow are pending.
 
 **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Live demo:** Cloudflare Workers free tier, deployment pending.
 
@@ -25,7 +25,7 @@ Open the URL printed by Vite, typically `http://localhost:5173`. The current das
 curl 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'
 ```
 
-The current scaffold writes a `check.scheduled` entry to the dev server log. This verifies local scheduler wiring. The deployed Cron configuration uses `*/5 * * * *` in UTC. [Cloudflare scheduled-handler guide](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
+Each invocation sends one check, saves it to the local Durable Object, and writes a `check.saved` entry with the saved ID to the dev server log. Failures write `check.failed` with an error category. The deployed Cron configuration uses `*/5 * * * *` in UTC. [Cloudflare scheduled-handler guide](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
 
 ### Environment variables
 
