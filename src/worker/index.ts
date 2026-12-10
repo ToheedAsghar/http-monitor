@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { runCheck, type CheckResult } from './monitor/check'
+import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
 import { apiError, checks } from './routes/checks'
 import { getMonitor } from './storage/monitor-object'
@@ -50,9 +50,9 @@ async function runScheduledCheck(env: Env): Promise<void> {
     throw error
   }
 
-  let errorName: string | undefined
+  let fetchErrorName: string | undefined
   const result: CheckResult = await runCheck(config, {
-    onError: (name) => (errorName = name),
+    onError: (name) => (fetchErrorName = name),
   })
   const { outcome, statusCode, durationMs } = result
 
@@ -66,7 +66,8 @@ async function runScheduledCheck(env: Env): Promise<void> {
       targetUrl,
       outcome,
       statusCode,
-      errorName,
+      fetchErrorName,
+      errorName: safeName(error),
     })
     throw error
   }
@@ -78,7 +79,7 @@ async function runScheduledCheck(env: Env): Promise<void> {
     outcome,
     statusCode,
     durationMs,
-    errorName,
+    fetchErrorName,
   })
 }
 
