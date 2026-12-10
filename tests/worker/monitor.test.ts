@@ -431,3 +431,132 @@ describe('runCheck when the body cannot be read', () => {
     await expect(pending).resolves.toMatchObject(unread)
   })
 })
+
+describe('runCheck when the read fails with the cap already reached', () => {
+  function thenFails(...chunks: string[]) {
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks.shift()
+        if (chunk === undefined) controller.error(new Error('reset'))
+        else controller.enqueue(new TextEncoder().encode(chunk))
+      },
+    })
+  }
+
+  it.each([
+    [200, 'success'],
+    [502, 'http_error'],
+  ])('classifies status %i as %s', async (status, outcome) => {
+    const result = await run(
+      replying(thenFails('12345678', '90123456'), { status }),
+    )
+
+    expect(result).toMatchObject({
+      outcome,
+      statusCode: status,
+      responseBody: '1234567890123456',
+      responseSizeBytes: null,
+      responseTruncated: false,
+      errorMessage: null,
+    })
+  })
+
+  it('does the same when the body stalls until the timeout', async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('1234567890123456'))
+      },
+    })
+    const pending = run(replying(stalled))
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await expect(pending).resolves.toMatchObject({
+      outcome: 'success',
+      responseSizeBytes: null,
+      responseTruncated: false,
+    })
+  })
+
+  it('drops a character whose remaining bytes never arrived', async () => {
+    const partial = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Sixteen bytes: the euro sign is cut after two of its three.
+        const bytes = new TextEncoder().encode('12345678901234€')
+        controller.enqueue(bytes.slice(0, 16))
+      },
+    })
+    const pending = run(replying(partial))
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    await expect(pending).resolves.toMatchObject({
+      responseBody: '12345678901234',
+      responseTruncated: false,
+    })
+  })
+})
+
+describe('runCheck content type', () => {
+  it('stores at most 256 characters of it', async () => {
+    const result = await run(
+      replying('ok', { headers: { 'content-type': 'a'.repeat(1000) } }),
+    )
+
+    expect(result.responseContentType).toBe('a'.repeat(256))
+  })
+})
+
+describe('runCheck error names', () => {
+  const failing = (error: unknown) =>
+    stubFetch(async () => {
+      throw error
+    })
+
+  async function reported(fetch: ReturnType<typeof stubFetch>) {
+    const onError = vi.fn()
+    const result = await runCheck(config, { fetch, onError })
+    return { result, names: onError.mock.calls.flat() }
+  }
+
+  it('reports the name of a fetch failure without its message', async () => {
+    const { result, names } = await reported(
+      failing(new TypeError('token=hunter2')),
+    )
+
+    expect(names).toEqual(['TypeError'])
+    expect(JSON.stringify(result)).not.toContain('TypeError')
+  })
+
+  it('reports the name of a body read failure', async () => {
+    const broken = new ReadableStream({
+      start: (controller) => controller.error(new RangeError('token=hunter2')),
+    })
+
+    const { names } = await reported(replying(broken))
+
+    expect(names).toEqual(['RangeError'])
+  })
+
+  it.each([
+    ['a name that is not a plain identifier', { name: 'token=hunter2' }],
+    ['a thrown string', 'token=hunter2'],
+  ])('reports Unknown for %s', async (_, thrown) => {
+    const { names } = await reported(failing(thrown))
+
+    expect(names).toEqual(['Unknown'])
+  })
+
+  it('reports nothing for a timeout', async () => {
+    const onError = vi.fn()
+    const pending = runCheck(config, {
+      fetch: stubFetch(() => new Promise<Response>(() => {})),
+      onError,
+    })
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await pending
+
+    expect(onError).not.toHaveBeenCalled()
+  })
+})

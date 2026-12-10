@@ -22,6 +22,8 @@ export type CheckDependencies = {
   fetch?: (url: string, init: RequestInit) => Promise<Response>
   now?: () => number
   monotonicNow?: () => number
+  // Receives the name of a request or read failure, for logs. Not stored.
+  onError?: (errorName: string) => void
 }
 
 type ResponseFields = Pick<
@@ -42,6 +44,7 @@ export async function runCheck(
     fetch: send = (url, init) => fetch(url, init),
     now = Date.now,
     monotonicNow = () => performance.now(),
+    onError = () => {},
   }: CheckDependencies = {},
 ): Promise<CheckResult> {
   const checkedAtMs = now()
@@ -51,7 +54,7 @@ export async function runCheck(
     sentAt: new Date(checkedAtMs).toISOString(),
   })
   const startedAt = monotonicNow()
-  const response = await attempt(config, send, requestJson)
+  const response = await attempt(config, send, requestJson, onError)
 
   return {
     targetUrl: config.targetUrl,
@@ -66,6 +69,7 @@ async function attempt(
   { targetUrl, timeoutMs, bodyCapBytes }: MonitorConfig,
   send: NonNullable<CheckDependencies['fetch']>,
   requestJson: string,
+  onError: NonNullable<CheckDependencies['onError']>,
 ): Promise<ResponseFields> {
   const controller = new AbortController()
   let timer: number | null = null
@@ -95,16 +99,18 @@ async function attempt(
         () => {},
       )
       response = await Promise.race([pending, expired])
-    } catch {
-      return controller.signal.aborted
-        ? failed(
-            'timeout',
-            'Request timed out before response headers were received',
-          )
-        : failed(
-            'network_error',
-            'Request failed before response headers were received',
-          )
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return failed(
+          'timeout',
+          'Request timed out before response headers were received',
+        )
+      }
+      onError(safeName(error))
+      return failed(
+        'network_error',
+        'Request failed before response headers were received',
+      )
     }
 
     const { status } = response
@@ -114,11 +120,14 @@ async function attempt(
       return failed('network_error', 'Response had an invalid HTTP status code')
     }
 
-    const contentType = response.headers.get('content-type')
+    const contentType =
+      response.headers.get('content-type')?.slice(0, MAX_CONTENT_TYPE_LENGTH) ??
+      null
     let body: CappedBody
     try {
       body = await readCapped(response.body, bodyCapBytes, expired)
-    } catch {
+    } catch (error) {
+      if (!controller.signal.aborted) onError(safeName(error))
       return {
         statusCode: status,
         outcome: 'response_read_error',
@@ -152,6 +161,8 @@ type CappedBody = {
   truncated: boolean
 }
 
+const MAX_CONTENT_TYPE_LENGTH = 256
+
 // Keeps a leading byte order mark, so stored text matches the bytes received.
 const DECODER_OPTIONS = { fatal: false, ignoreBOM: true }
 
@@ -167,6 +178,7 @@ async function readCapped(
   const chunks: Uint8Array[] = []
   let length = 0
   let overflowed = false
+  let cutShort = false
   try {
     while (!overflowed) {
       const { done, value } = await Promise.race([reader.read(), expired])
@@ -177,15 +189,20 @@ async function readCapped(
       chunks.push(kept)
       length += kept.byteLength
     }
+  } catch (error) {
+    // A body that reached the cap already holds everything that gets stored.
+    if (length < cap) throw error
+    cutShort = true
   } finally {
     // Not awaited: a source may never settle its cancellation.
     reader.cancel().catch(() => {})
   }
 
   const decoded = await new Blob(chunks).arrayBuffer()
-  // `stream` drops a character the cap cut in half instead of replacing it.
+  const unfinished = overflowed || cutShort
+  // `stream` drops a character cut in half instead of replacing it.
   let text = new TextDecoder('utf-8', DECODER_OPTIONS).decode(decoded, {
-    stream: overflowed,
+    stream: unfinished,
   })
   // Replacement characters can make invalid input longer than the bytes read.
   const encoded = new TextEncoder().encode(text)
@@ -199,13 +216,21 @@ async function readCapped(
 
   return {
     text,
-    size: overflowed ? null : length,
+    size: unfinished ? null : length,
     truncated: overflowed || expanded,
   }
 }
 
 function discard(response: Response): void {
   response.body?.cancel().catch(() => {})
+}
+
+// Only a plain identifier is passed on, so no message or payload can leak.
+function safeName(error: unknown): string {
+  const name = error instanceof Object && 'name' in error ? error.name : null
+  return typeof name === 'string' && /^[A-Za-z]{1,40}$/.test(name)
+    ? name
+    : 'Unknown'
 }
 
 function failed(

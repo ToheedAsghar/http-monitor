@@ -39,7 +39,10 @@ async function runScheduledCheck(env: Env): Promise<void> {
     throw error
   }
 
-  const result: CheckResult = await runCheck(config)
+  let errorName: string | undefined
+  const result: CheckResult = await runCheck(config, {
+    onError: (name) => (errorName = name),
+  })
   const { outcome, statusCode, durationMs } = result
 
   let saved: SavedCheck
@@ -52,6 +55,7 @@ async function runScheduledCheck(env: Env): Promise<void> {
       targetUrl,
       outcome,
       statusCode,
+      errorName,
     })
     throw error
   }
@@ -63,6 +67,7 @@ async function runScheduledCheck(env: Env): Promise<void> {
     outcome,
     statusCode,
     durationMs,
+    errorName,
   })
 }
 

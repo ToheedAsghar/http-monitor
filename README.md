@@ -35,7 +35,7 @@ The nonsecret defaults are in [`wrangler.jsonc`](wrangler.jsonc). To override th
 | ---------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
 | `TARGET_URL`           | `https://httpbin.org/anything`                   | Target for the scheduled JSON POST                         |
 | `TIMEOUT_MS`           | `5000`                                           | Timeout for the request and body read                      |
-| `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB                  |
+| `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB; at most 1 MiB   |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions secret for the planned deploy job | Authorizes deployment to the designated Cloudflare account |
 
 ### Commands

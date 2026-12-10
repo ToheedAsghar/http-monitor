@@ -148,6 +148,24 @@ describe('saveCheck', () => {
     })
   })
 
+  it('stores a body at the largest allowed cap', async () => {
+    const monitor = objectNamed('largest')
+    const responseBody = 'a'.repeat(1_048_576)
+
+    const { id } = await monitor.saveCheck({ ...base, responseBody })
+
+    await runInDurableObject(monitor, (_, { storage }) => {
+      expect(
+        storage.sql
+          .exec(
+            'SELECT length(response_body) AS n FROM checks WHERE id = ?',
+            id,
+          )
+          .one().n,
+      ).toBe(responseBody.length)
+    })
+  })
+
   it('stores text that looks like SQL as data', async () => {
     const monitor = objectNamed('bound')
     const responseBody = "'); DROP TABLE checks; --"
@@ -275,10 +293,18 @@ describe('scheduled handler', () => {
     expect(logged()).not.toMatch(/private body|hunter2|http-monitor/)
   })
 
-  it('saves a check that never got a response', async () => {
-    fetch.mockRejectedValue(new TypeError('connect failed'))
+  it('saves a check that never got a response and logs the error name', async () => {
+    fetch.mockRejectedValue(new TypeError('connect failed for token=hunter2'))
 
     await invoke()
+
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'network_error',
+        errorName: 'TypeError',
+      }),
+    )
+    expect(logged()).not.toContain('hunter2')
 
     expect(await savedRows()).toEqual([
       expect.objectContaining({ outcome: 'network_error', status_code: null }),
