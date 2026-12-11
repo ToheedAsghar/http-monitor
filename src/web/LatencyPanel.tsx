@@ -1,7 +1,7 @@
 import { lazy, Suspense, useRef } from 'react'
 import type { LatencySeries } from '../shared/latency'
 import { LatencyAlerts } from './LatencyAlerts'
-import { clockTime } from './latency-text'
+import { clockTime, DEMO_LABEL } from './latency-text'
 import { RetryNotice } from './RetryNotice'
 import type { Connection } from './live-checks'
 import {
@@ -37,21 +37,34 @@ type Props = {
   // tell the chart when to refresh.
   newestCheck: NewestCheck | null
   connection: Connection
+  // Show the API's synthetic demo series, which live checks never change.
+  demo?: boolean
 }
 
-export function LatencyPanel({ newestCheck, connection }: Props) {
-  const latency = useLatency()
-  useLatencyRefresh(newestCheck, connection, latency)
+export function LatencyPanel({ newestCheck, connection, demo = false }: Props) {
+  const latency = useLatency(demo)
+  useLatencyRefresh(newestCheck, connection, latency, !demo)
   const heading = useRef<HTMLHeadingElement>(null)
   const { data, error, isError, isFetching, isPending, refetch } = latency
   const status = statusText(data, isPending)
-  const announcement = useAlertAnnouncement(data)
+  // Demo alerts are not news, so nothing is announced for them.
+  const announcement = useAlertAnnouncement(demo ? undefined : data)
 
   return (
     <section aria-labelledby="latency-heading">
       <h2 id="latency-heading" ref={heading} tabIndex={-1}>
-        Latency, last 24 hours
+        Latency, last 24 hours{demo && ' (demo)'}
       </h2>
+      {demo && (
+        <div className="demo-banner">
+          <p>
+            <strong>{DEMO_LABEL}</strong> A fixed series with a slow spike, a
+            failure, a fast check and recovery, analysed by the same rules as
+            the live chart. The check history below is real.
+          </p>
+          <a href="/">Return to live data</a>
+        </div>
+      )}
       {data && (
         <p className="muted">
           {data.targetUrl}, as of {clockTime(data.snapshotAt)}.
@@ -89,7 +102,7 @@ export function LatencyPanel({ newestCheck, connection }: Props) {
           <Suspense fallback={<p className="muted">Loading the chart…</p>}>
             <LatencyChart series={data} />
           </Suspense>
-          <LatencyAlerts points={data.points} />
+          <LatencyAlerts points={data.points} demo={data.demo} />
         </>
       )}
     </section>

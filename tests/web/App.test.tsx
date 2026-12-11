@@ -43,7 +43,9 @@ beforeEach(() => {
   FakeWebSocket.all = []
   vi.stubGlobal('WebSocket', FakeWebSocket)
   vi.stubGlobal('fetch', async (url: string) => {
-    ;(url === '/api/v1/latency' ? latencyRequested : requested).push(url)
+    ;(url.startsWith('/api/v1/latency') ? latencyRequested : requested).push(
+      url,
+    )
     const queue = replies[url]
     if (!queue) throw new Error(`Unexpected request: ${url}`)
     const { status = 200, body } = queue.length > 1 ? queue.shift()! : queue[0]
@@ -381,6 +383,52 @@ describe('latency chart refresh', () => {
     await vi.waitFor(() => expect(latencyRequested).toHaveLength(before + 1))
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(latencyRequested).toHaveLength(before + 1)
+  })
+})
+
+describe('latency demo', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('shows the demo chart beside the real history', async () => {
+    window.history.replaceState(null, '', '/?demo=spike')
+    replies['/api/v1/latency?demo=spike'] = [
+      {
+        body: series([], {
+          nextForecast: null,
+          demo: true,
+          targetUrl: 'https://demo.invalid/latency-spike',
+        }),
+      },
+    ]
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+
+    await screen.findByText('Live updates connected.')
+    expect(
+      screen.getByRole('link', { name: 'Return to live data' }),
+    ).toBeDefined()
+    await act(async () => receive(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(bodyRows()).toHaveLength(2)
+    expect(new Set(latencyRequested)).toEqual(
+      new Set(['/api/v1/latency?demo=spike']),
+    )
+  })
+
+  it('shows the live view for any other demo value', async () => {
+    window.history.replaceState(null, '', '/?demo=other')
+    replies['/api/v1/checks'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+
+    await screen.findByText(/No checks in the last 24 hours yet/)
+    expect(new Set(latencyRequested)).toEqual(new Set(['/api/v1/latency']))
+    expect(
+      screen.queryByRole('link', { name: 'Return to live data' }),
+    ).toBeNull()
   })
 })
 

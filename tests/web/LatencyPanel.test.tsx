@@ -6,7 +6,7 @@ import type { LatencySeries } from '../../src/shared/latency'
 import { LatencyPanel } from '../../src/web/LatencyPanel'
 import { clockTime } from '../../src/web/latency-text'
 import type { Connection } from '../../src/web/live-checks'
-import type { NewestCheck } from '../../src/web/use-latency'
+import { refreshLatency, type NewestCheck } from '../../src/web/use-latency'
 import {
   fast,
   point,
@@ -22,10 +22,12 @@ type Reply = { status?: number; body: unknown }
 // back until it settles.
 let replies: (Reply | Promise<Reply>)[]
 let requests: number
+let urls: string[]
 
 beforeEach(() => {
   replies = []
   requests = 0
+  urls = []
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -36,7 +38,10 @@ beforeEach(() => {
   )
   // Like a server that answers even after the browser gave up on it.
   vi.stubGlobal('fetch', async (url: string) => {
-    if (url !== '/api/v1/latency') throw new Error(`Unexpected request: ${url}`)
+    if (!url.startsWith('/api/v1/latency')) {
+      throw new Error(`Unexpected request: ${url}`)
+    }
+    urls.push(url)
     requests++
     const { status = 200, body } = await (replies.length > 1
       ? replies.shift()!
@@ -50,7 +55,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-type Props = { newestCheck: NewestCheck | null; connection: Connection }
+type Props = {
+  newestCheck: NewestCheck | null
+  connection: Connection
+  demo?: boolean
+}
 
 function renderPanel(
   props: Props = { newestCheck: null, connection: 'connecting' },
@@ -112,6 +121,23 @@ function incident(): LatencySeries {
   points[16] = timeout(8)
   points[19] = fast(5)
   return series(points)
+}
+
+// The same view a check later: the spike and timeout are still there and
+// a new HTTP 503 has arrived.
+function later(): LatencySeries {
+  const base = incident()
+  const points = [
+    ...base.points.slice(1),
+    point(-1, {
+      id: 'p-1',
+      outcome: 'http_error',
+      statusCode: 503,
+      durationMs: 180,
+      alert: { reasons: ['failure'] },
+    }),
+  ]
+  return { ...base, snapshotAt: points.at(-1)!.checkedAt, points }
 }
 
 describe('LatencyPanel', () => {
@@ -228,23 +254,6 @@ describe('LatencyPanel', () => {
 })
 
 describe('live refresh', () => {
-  // The same view a check later: the spike and timeout are still there and
-  // a new HTTP 503 has arrived.
-  function later(): LatencySeries {
-    const base = incident()
-    const points = [
-      ...base.points.slice(1),
-      point(-1, {
-        id: 'p-1',
-        outcome: 'http_error',
-        statusCode: 503,
-        durationMs: 180,
-        alert: { reasons: ['failure'] },
-      }),
-    ]
-    return { ...base, snapshotAt: points.at(-1)!.checkedAt, points }
-  }
-
   it('refreshes once for a new check and announces only its alert', async () => {
     replies = [{ body: incident() }]
     const { update } = renderPanel(live('p0'))
@@ -420,5 +429,74 @@ describe('live refresh', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('demo', () => {
+  const demoSeries = () => ({
+    ...incident(),
+    demo: true,
+    targetUrl: 'https://demo.invalid/latency-spike',
+  })
+
+  it('shows the labelled demo from its own query', async () => {
+    replies = [{ body: demoSeries() }]
+    const { client } = renderPanel({ ...live('p0'), demo: true })
+
+    await screen.findByRole('region', { name: 'Demo alerts, synthetic (2)' })
+    expect(urls).toEqual(['/api/v1/latency?demo=spike'])
+    expect(client.getQueryData(['latency', 'demo', 'spike'])).toEqual(
+      demoSeries(),
+    )
+    expect(client.getQueryData(['latency'])).toBeUndefined()
+    expect(
+      screen.getByRole('heading', { name: 'Latency, last 24 hours (demo)' }),
+    ).toBeDefined()
+    // On the banner and on the chart itself.
+    expect(
+      await screen.findAllByText(
+        'Demo data — synthetic checks, not production.',
+      ),
+    ).toHaveLength(2)
+    expect(
+      screen
+        .getByRole('link', { name: 'Return to live data' })
+        .getAttribute('href'),
+    ).toBe('/')
+  })
+
+  it('stays fixed and silent when live checks arrive', async () => {
+    replies = [{ body: demoSeries() }]
+    const { update } = renderPanel({ ...live('p0'), demo: true })
+    await screen.findByRole('region', { name: /Demo alerts/ })
+
+    await update({ ...live('p-1', later().snapshotAt), demo: true })
+    await update({ ...away('p-1'), demo: true })
+    await update({ ...live('p-2', later().snapshotAt), demo: true })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(requests).toBe(1)
+    expect(announced()).toBe('')
+  })
+
+  it('is not refreshed by the live chart', async () => {
+    replies = [{ body: demoSeries() }]
+    const { client } = renderPanel({ ...live('p0'), demo: true })
+    await screen.findByRole('region', { name: /Demo alerts/ })
+
+    await act(() => refreshLatency(client))
+    expect(requests).toBe(1)
+  })
+
+  it('leaves the live view unlabelled', async () => {
+    replies = [{ body: incident() }]
+    renderPanel(live('p0'))
+    await screen.findByRole('region', { name: /^Alerts in the last 24 hours/ })
+
+    expect(urls).toEqual(['/api/v1/latency'])
+    expect(screen.queryByText(/Demo data/)).toBeNull()
+    expect(
+      screen.queryByRole('link', { name: 'Return to live data' }),
+    ).toBeNull()
   })
 })

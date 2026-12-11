@@ -12,17 +12,20 @@ import type { Connection } from './live-checks'
 import { alertReasons, clockTime } from './latency-text'
 
 export const LATENCY_KEY = ['latency']
+// Its own cache entry. Refreshes use `exact`, so they never reach it.
+export const DEMO_LATENCY_KEY = ['latency', 'demo', 'spike']
 
 const time = (series: LatencySeries) => Date.parse(series.snapshotAt)
 
-export function useLatency() {
+export function useLatency(demo = false) {
   const client = useQueryClient()
+  const queryKey = demo ? DEMO_LATENCY_KEY : LATENCY_KEY
   return useQuery({
-    queryKey: LATENCY_KEY,
+    queryKey,
     async queryFn({ signal }) {
-      const fresh = await fetchLatency(signal)
+      const fresh = await fetchLatency(signal, demo ? 'spike' : undefined)
       // Overlapping requests are cancelled, but never go back in time.
-      const shown = client.getQueryData<LatencySeries>(LATENCY_KEY)
+      const shown = client.getQueryData<LatencySeries>(queryKey)
       return shown && time(shown) > time(fresh) ? shown : fresh
     },
     // Saved checks, not the clock, make the chart change.
@@ -34,8 +37,8 @@ export function useLatency() {
 
 export async function refreshLatency(client: QueryClient) {
   // A request still in flight may have started before the latest save.
-  await client.cancelQueries({ queryKey: LATENCY_KEY })
-  await client.invalidateQueries({ queryKey: LATENCY_KEY })
+  await client.cancelQueries({ queryKey: LATENCY_KEY, exact: true })
+  await client.invalidateQueries({ queryKey: LATENCY_KEY, exact: true })
 }
 
 export type NewestCheck = Pick<CheckSummary, 'id' | 'checkedAt'>
@@ -57,6 +60,8 @@ export function useLatencyRefresh(
   newestCheck: NewestCheck | null,
   connection: Connection,
   latency: Pick<UseQueryResult<LatencySeries>, 'data' | 'isError'>,
+  // False for the demo, which never changes.
+  enabled = true,
 ) {
   const client = useQueryClient()
   const seen = useRef<{
@@ -68,6 +73,7 @@ export function useLatencyRefresh(
   const { data, isError } = latency
 
   useEffect(() => {
+    if (!enabled) return
     const previous = seen.current.connection
     seen.current.connection = connection
     // While catching up, rows arrive in pages. Refresh once it is done.
@@ -86,7 +92,7 @@ export function useLatencyRefresh(
     const changed = newestId !== seen.current.newest
     seen.current.newest = newestId
     if (reconnected || changed) void refreshLatency(client)
-  }, [client, connection, newestId, newestCheck, data, isError])
+  }, [client, connection, newestId, newestCheck, data, isError, enabled])
 }
 
 function announcement(points: LatencySeries['points']): string {

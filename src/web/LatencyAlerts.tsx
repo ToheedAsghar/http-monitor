@@ -3,12 +3,19 @@ import { alertReasons, dateTime } from './latency-text'
 
 // Every alert in the view, newest first. The series has one point per saved
 // check, so each check appears once however often the chart is refreshed.
-export function LatencyAlerts({ points }: { points: LatencyPoint[] }) {
+export function LatencyAlerts({
+  points,
+  demo = false,
+}: {
+  points: LatencyPoint[]
+  // Synthetic checks, labelled so their alerts are not taken as real.
+  demo?: boolean
+}) {
   const alerts = points.filter((point) => point.alert).reverse()
   return (
     <div className="latency-alerts">
       <h3 id="latency-alerts-heading">
-        Alerts in the last 24 hours ({alerts.length})
+        {`${demo ? 'Demo alerts, synthetic' : 'Alerts in the last 24 hours'} (${alerts.length})`}
       </h3>
       {alerts.length === 0 ? (
         <p className="muted">No failed or unusually slow checks.</p>

@@ -25,6 +25,7 @@ import {
   bandText,
   clockTime,
   dateTime,
+  DEMO_LABEL,
   formatMs,
   outcomeText,
 } from './latency-text'
@@ -191,6 +192,7 @@ function Legend() {
 }
 
 export function LatencyChart({ series }: { series: LatencySeries }) {
+  const demo = series.demo
   const model = useMemo(() => buildChartModel(series), [series])
   const ticks = timeTicks(model.domain)
   const successes = series.points.filter((p) => p.outcome === 'success').length
@@ -212,6 +214,7 @@ export function LatencyChart({ series }: { series: LatencySeries }) {
 
   return (
     <figure className="latency-chart">
+      {demo && <p className="demo-label">{DEMO_LABEL}</p>}
       <Legend />
       {/* A picture of the data table below, which carries every value. */}
       <div aria-hidden="true">

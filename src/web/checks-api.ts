@@ -48,6 +48,10 @@ export function fetchCheck(
   return getJson(`/api/v1/checks/${encodeURIComponent(id)}`, signal)
 }
 
-export function fetchLatency(signal?: AbortSignal): Promise<LatencySeries> {
-  return getJson('/api/v1/latency', signal)
+// `demo` selects the API's fixed synthetic series instead of saved checks.
+export function fetchLatency(
+  signal?: AbortSignal,
+  demo?: 'spike',
+): Promise<LatencySeries> {
+  return getJson(`/api/v1/latency${demo ? `?demo=${demo}` : ''}`, signal)
 }

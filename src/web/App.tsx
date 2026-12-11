@@ -12,6 +12,11 @@ const CONNECTION_MESSAGES: Record<Connection, string> = {
     'Reconnecting to live updates… Checks saved in the meantime will be added once the connection returns.',
 }
 
+// `?demo=spike` shows the synthetic latency demo. Any other value is ignored,
+// so the API is never asked for a demo it would refuse.
+const isDemo = () =>
+  new URLSearchParams(location.search).get('demo') === 'spike'
+
 export function App() {
   const {
     checks,
@@ -42,7 +47,11 @@ export function App() {
         <h1>HTTP Monitor</h1>
         <p>A scheduled check of one endpoint, every five minutes.</p>
       </header>
-      <LatencyPanel newestCheck={checks[0] ?? null} connection={connection} />
+      <LatencyPanel
+        newestCheck={checks[0] ?? null}
+        connection={connection}
+        demo={isDemo()}
+      />
       <section aria-labelledby="history-heading">
         <h2 id="history-heading" ref={heading} tabIndex={-1}>
           Check history

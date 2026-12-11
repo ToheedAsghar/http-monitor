@@ -3,6 +3,9 @@
 import type { LatencyAlertReason, LatencyPoint } from '../shared/latency'
 import { OUTCOMES } from './ChecksTable'
 
+// Marks everything drawn from the API's synthetic demo series.
+export const DEMO_LABEL = 'Demo data — synthetic checks, not production.'
+
 export function formatMs(value: number): string {
   return `${Math.round(value).toLocaleString()} ms`
 }

@@ -330,6 +330,30 @@ button {
   padding-left: 1.25rem;
 }
 
+.demo-banner {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 2px dashed var(--viz-forecast);
+  border-radius: 0.25rem;
+}
+
+.demo-banner p {
+  margin: 0 0 0.5rem;
+}
+
+.demo-banner a {
+  display: inline-block;
+  min-height: 2.75rem;
+  align-content: center;
+  color: inherit;
+  font-weight: 600;
+}
+
+.demo-label {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+}
+
 .latency-table {
   margin-top: 0.75rem;
 }
