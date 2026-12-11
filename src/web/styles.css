@@ -330,6 +330,13 @@ button {
   padding-left: 1.25rem;
 }
 
+.plot-placeholder {
+  /* The height of both charts, so the page does not jump when they load. */
+  height: 324px;
+  margin: 0;
+  color: var(--color-muted);
+}
+
 .demo-banner {
   margin: 0 0 0.75rem;
   padding: 0.75rem 1rem;

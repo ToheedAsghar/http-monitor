@@ -1,6 +1,7 @@
-import { lazy, Suspense, useRef } from 'react'
+import { useRef } from 'react'
 import type { LatencySeries } from '../shared/latency'
 import { LatencyAlerts } from './LatencyAlerts'
+import { LatencyChart } from './LatencyChart'
 import { clockTime, DEMO_LABEL } from './latency-text'
 import { RetryNotice } from './RetryNotice'
 import type { Connection } from './live-checks'
@@ -10,11 +11,6 @@ import {
   useLatencyRefresh,
   type NewestCheck,
 } from './use-latency'
-
-// Recharts is most of the bundle, so the history does not wait for it.
-const LatencyChart = lazy(() =>
-  import('./LatencyChart').then((module) => ({ default: module.LatencyChart })),
-)
 
 // No point has a baseline or forecast yet, and neither has the next check.
 const warmingUp = (series: LatencySeries) =>
@@ -99,9 +95,7 @@ export function LatencyPanel({ newestCheck, connection, demo = false }: Props) {
 
       {data && data.points.length > 0 && (
         <>
-          <Suspense fallback={<p className="muted">Loading the chart…</p>}>
-            <LatencyChart series={data} />
-          </Suspense>
+          <LatencyChart series={data} />
           <LatencyAlerts points={data.points} demo={data.demo} />
         </>
       )}

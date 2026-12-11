@@ -1,7 +1,9 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LatencyChart } from '../../src/web/LatencyChart'
+import { buildChartModel } from '../../src/web/latency-chart-data'
+import { LatencyChart, PlotBoundary } from '../../src/web/LatencyChart'
+import { LatencyPlot } from '../../src/web/LatencyPlot'
 import { fast, point, series, spike, steady, timeout } from './latency-fixtures'
 
 // jsdom has no layout, so Recharts draws little. These tests read the text
@@ -20,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 // 25 normal checks with a three-second spike, a five-second timeout and a
@@ -121,7 +124,9 @@ describe('LatencyChart', () => {
     const table = await openTable()
     expect(within(table).getByText(/^No checks between/)).toBeDefined()
     expect(
-      screen.getByText(/Lines break at failed checks and missing runs/),
+      screen.getByText(
+        /latency line breaks at failed checks; every line breaks at missing runs/,
+      ),
     ).toBeDefined()
   })
 
@@ -149,7 +154,10 @@ describe('LatencyChart', () => {
   })
 
   it('draws each marker and breaks the line at the failure', () => {
-    const { container } = render(<LatencyChart series={incident()} />)
+    // The picture itself, without the lazy boundary around it.
+    const { container } = render(
+      <LatencyPlot model={buildChartModel(incident())} />,
+    )
     const count = (selector: string) =>
       container.querySelectorAll(selector).length
 
@@ -167,10 +175,30 @@ describe('LatencyChart', () => {
   it('draws a slow alert within the scale as its own marker', () => {
     const points = steady(25)
     points[14] = spike(10, { durationMs: 220 })
-    const { container } = render(<LatencyChart series={series(points)} />)
+    const { container } = render(
+      <LatencyPlot model={buildChartModel(series(points))} />,
+    )
 
     expect(container.querySelectorAll('.marker-slow')).toHaveLength(1)
     expect(container.querySelectorAll('.marker-overflow')).toHaveLength(0)
+  })
+
+  it('keeps the text when the picture cannot load', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    function Broken(): never {
+      throw new Error('Failed to fetch dynamically imported module')
+    }
+    render(
+      <PlotBoundary>
+        <Broken />
+      </PlotBoundary>,
+    )
+
+    expect(
+      screen.getByText(
+        /The chart picture could not load\. The notes and the table/,
+      ),
+    ).toBeDefined()
   })
 
   it('labels the band as an estimated prediction band', () => {
