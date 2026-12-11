@@ -65,12 +65,12 @@ flowchart LR
 
 The scheduled Worker owns the outbound check. One Durable Object owns storage and will own live connections. It will broadcast each result after it is committed to SQLite. The React dashboard will show check time, outcome or HTTP status, and duration in a responsive table. A keyboard-accessible detail control will reveal the request JSON, response body, or error. Loading, empty, error, and reconnecting states will distinguish the common dashboard conditions.
 
-| Choice                                         | Reason                                                                                                                                                                                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **TypeScript and Hono on Cloudflare Workers**  | A small REST API and a managed scheduler fit the single-endpoint workload. Cloudflare Cron runs independently of dashboard visits. Hono on Workers differs from the brief’s preferred Node.js server, but it lets the scheduler and API share the free deployment.  |
-| **SQLite in a Durable Object**                 | A single endpoint at five-minute intervals creates 288 checks per day. The main queries are recent history, cursor catch-up, and time ranges. One indexed table covers them, and the same object can publish rows without a separate database or messaging service. |
-| **Hibernating WebSockets**                     | The browser receives a result when it is saved. Idle sockets stay connected while the object hibernates. SQLite remains the source of truth for recovery.                                                                                                           |
-| **React, Vite, TanStack Query, and a reducer** | React matches the preferred frontend. The Cloudflare Vite plugin keeps the API and assets on one origin. TanStack Query will handle REST request state, and the reducer will own the merged history and live rows by ID.                                            |
+| Choice                                         | Reason                                                                                                                                                                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **TypeScript and Hono on Cloudflare Workers**  | A small REST API and a managed scheduler fit the single-endpoint workload. Cloudflare Cron runs independently of dashboard visits. Hono on Workers differs from the brief’s preferred Node.js server, but it lets the scheduler and API share the free deployment. |
+| **SQLite in a Durable Object**                 | A single endpoint at five-minute intervals creates 288 checks per day. The main queries are recent history and cursor catch-up. One indexed table covers them, and the same object can publish rows without a separate database or messaging service.              |
+| **Hibernating WebSockets**                     | The browser receives a result when it is saved. Idle sockets stay connected while the object hibernates. SQLite remains the source of truth for recovery.                                                                                                          |
+| **React, Vite, TanStack Query, and a reducer** | React matches the preferred frontend. The Cloudflare Vite plugin keeps the API and assets on one origin. TanStack Query will handle REST request state, and the reducer will own the merged history and live rows by ID.                                           |
 
 References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [React and Vite on Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/react/) · [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
 
@@ -78,19 +78,23 @@ References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/
 
 The two `checks` routes are available. The live route is planned. Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
 
-| Endpoint                 | Purpose                                                                                                                                                                                                   |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, reconnect catch-up with `after`, and optional ISO 8601 `from` and `to` filters. Default to 50 rows and cap each page at 100. |
-| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                                                     |
-| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary.                                                                                                               |
+| Endpoint                 | Purpose                                                                                                                                                        |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100. |
+| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                          |
+| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary.                                                                    |
 
-The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined, `from` is inclusive, `to` is exclusive, and both need a time zone. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, and `500` for an unexpected failure.
+The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, and `500` for an unexpected failure.
 
 Summaries carry an ID, opaque cursor, target URL, check time, status, duration, and outcome. The browser will open the socket first and buffer live events while fetching initial history or paging through records after its last synced cursor. It will then merge the two sources by ID. The browser uses the socket for live updates and uses REST for history, details, and reconnect recovery.
 
+#### Deferred: date filters
+
+V1 has no `from` or `to` filters. Pages are ordered by save order, while a date range matches on check time, so a filtered request could scan and sort every matching row to return one page. The dashboard does not use date filters, so they wait for a design that keeps reads bounded.
+
 ## Database schema
 
-Migration 1 stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index serves time-range queries. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`. The migration is in [`migrations.ts`](src/worker/storage/migrations.ts).
+Migration 1 stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index is kept for the deferred date filters and later latency analysis; no current query uses it. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`. The migration is in [`migrations.ts`](src/worker/storage/migrations.ts).
 
 <details>
 <summary>SQLite schema</summary>

@@ -1,4 +1,4 @@
-import { reset } from 'cloudflare:test'
+import { reset, runInDurableObject } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -10,6 +10,11 @@ import type {
 import worker from '../../src/worker/index'
 import type { CheckResult } from '../../src/worker/monitor/check'
 import { getMonitor } from '../../src/worker/storage/monitor-object'
+import {
+  insertCheck,
+  listChecks,
+  type ListChecksParams,
+} from '../../src/worker/storage/queries'
 
 const T0 = Date.UTC(2026, 0, 2, 12)
 
@@ -145,46 +150,26 @@ describe('GET /api/v1/checks', () => {
     expect(ids((await list(`?after=${cursor}`)).items)).toEqual([3])
   })
 
-  it('includes from and excludes to', async () => {
-    await seed([T0, T0 + 1000, T0 + 2000])
-    const at = (ms: number) => new Date(ms).toISOString()
+  // Date filters are deferred: on this table they could not bound a read.
+  it.each([
+    'from=2026-01-02T12:00:00Z',
+    'to=2026-01-02T12:00:00Z',
+    'from=',
+    'to',
+    'from=2026-01-01T00:00:00Z&from=2026-01-02T00:00:00Z',
+    'limit=10&to=yesterday',
+  ])('refuses %s rather than ignoring it', async (query) => {
+    await seed([T0])
 
-    const both = await list(`?from=${at(T0 + 1000)}&to=${at(T0 + 2000)}`)
+    const response = await request(`/api/v1/checks?${query}`)
 
-    expect(ids(both.items)).toEqual([2])
-    expect(ids((await list(`?from=${at(T0 + 1000)}`)).items)).toEqual([3, 2])
-    expect(ids((await list(`?to=${at(T0 + 1000)}`)).items)).toEqual([1])
-  })
-
-  it('accepts a time zone offset', async () => {
-    await seed([T0 - 1, T0])
-    const from = encodeURIComponent('2026-01-02T17:00:00+05:00')
-
-    expect(ids((await list(`?from=${from}`)).items)).toEqual([2])
-  })
-
-  it('does not round a sub-millisecond bound down', async () => {
-    await seed([T0, T0 + 1])
-    const bound = '2026-01-02T12:00:00.000500Z'
-
-    expect(ids((await list(`?from=${bound}`)).items)).toEqual([2])
-    expect(ids((await list(`?to=${bound}`)).items)).toEqual([1])
-  })
-
-  it('keeps the filter while paging in both directions', async () => {
-    // Odd IDs fall inside the range.
-    await seed(
-      Array.from({ length: 9 }, (_, i) => (i % 2 === 0 ? T0 : T0 - 1000)),
-    )
-    const filter = `limit=2&from=${new Date(T0).toISOString()}`
-
-    const newest = await list(`?${filter}`)
-    expect(ids(newest.items)).toEqual([9, 7])
-    const older = await list(`?${filter}&before=${newest.nextCursor}`)
-    expect(ids(older.items)).toEqual([5, 3])
-    const newer = await list(`?${filter}&after=${older.items.at(-1)!.cursor}`)
-    expect(ids(newer.items)).toEqual([5, 7])
-    expect(newer.nextCursor).toBe(newer.items.at(-1)!.cursor)
+    expect(response.status).toBe(400)
+    expect(await response.json<ApiError>()).toEqual({
+      error: {
+        code: 'invalid_request',
+        message: expect.stringMatching(/^(from|to) is not supported/),
+      },
+    })
   })
 
   const cursorOf = (text: string) =>
@@ -207,12 +192,6 @@ describe('GET /api/v1/checks', () => {
     `after=${cursorOf('v1:1 OR 1=1')}`,
     `after=${cursorOf('v1:99999999999999999999')}`,
     `before=${cursorOf('v1:2')}&after=${cursorOf('v1:1')}`,
-    'from=yesterday',
-    'from=2026-01-02',
-    'from=2026-01-02T12:00:00',
-    'from=2026-13-02T12:00:00Z',
-    'to=2026-02-30T12:00:00Z',
-    'to=1767355200000',
   ])('rejects %s', async (query) => {
     const response = await request(`/api/v1/checks?${query}`)
 
@@ -319,6 +298,42 @@ describe('public target URL', () => {
     expect(item.targetUrl).toBe(shown)
     expect(detail.targetUrl).toBe(shown)
     expect(JSON.stringify([item, detail])).not.toContain('hunter2')
+  })
+})
+
+// `rowsRead` counts what SQLite scanned, not only what a query returned.
+// https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/
+describe('list read cost', () => {
+  const SAVED = 2000
+
+  it.each<[string, Omit<ListChecksParams, 'limit'>, number]>([
+    ['the newest page', {}, SAVED],
+    ['a page before a recent check', { beforeId: SAVED - 10 }, SAVED - 11],
+    ['a page before a middle check', { beforeId: 1000 }, 999],
+    ['a page after an old check', { afterId: 10 }, 11],
+    ['a page after a middle check', { afterId: 1000 }, 1001],
+  ])('stays within one page for %s', async (_, cursor, firstId) => {
+    await runInDurableObject(getMonitor(env), (_, { storage }) => {
+      for (let i = 0; i < SAVED; i++) {
+        insertCheck(storage.sql, { ...success, checkedAtMs: T0 + i })
+      }
+      const reads: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
+      const counting = {
+        exec: (query: string, ...values: unknown[]) => {
+          const result = storage.sql.exec(query, ...values)
+          reads.push(result)
+          return result
+        },
+      } as unknown as SqlStorage
+
+      const page = listChecks(counting, { limit: 100, ...cursor })
+
+      expect(page.items).toHaveLength(100)
+      expect(page.items[0].id).toBe(String(firstId))
+      expect(reads).toHaveLength(1)
+      // The page, and the one row that shows whether another page exists.
+      expect(reads[0].rowsRead).toBeLessThanOrEqual(101)
+    })
   })
 })
 
