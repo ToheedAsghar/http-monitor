@@ -1,7 +1,7 @@
 // Plain-language wording for latency points, shared by the chart's tooltip,
 // its data table and the alert list.
 import type { LatencyAlertReason, LatencyPoint } from '../shared/latency'
-import { OUTCOMES } from './ChecksTable'
+import { OUTCOMES } from './outcomes'
 
 // Marks everything drawn from the API's synthetic demo series.
 export const DEMO_LABEL = 'Demo data — synthetic checks, not production.'

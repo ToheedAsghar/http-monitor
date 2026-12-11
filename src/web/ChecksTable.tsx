@@ -1,14 +1,7 @@
 import { memo, useState } from 'react'
-import type { CheckOutcome, CheckSummary } from '../shared/checks'
+import type { CheckSummary } from '../shared/checks'
 import { CheckDetailPanel } from './CheckDetailPanel'
-
-export const OUTCOMES: Record<CheckOutcome, string> = {
-  success: 'Success',
-  http_error: 'HTTP error',
-  timeout: 'Timeout',
-  network_error: 'Network error',
-  response_read_error: 'Response read error',
-}
+import { OUTCOMES } from './outcomes'
 
 const formatTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
