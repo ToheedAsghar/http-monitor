@@ -77,9 +77,30 @@ async function runScheduledCheck(env: Env): Promise<void> {
   })
 }
 
+// Never throws, so that it cannot change how the check is reported.
+async function runRetention(env: Env, nowMs: number): Promise<void> {
+  try {
+    const result = await getMonitor(env).applyRetention(nowMs)
+    if (result && (result.deleted > 0 || result.cleared > 0)) {
+      console.log({ event: 'retention.applied', ...result })
+    }
+  } catch (error) {
+    console.error({
+      event: 'retention.failed',
+      errorCategory: 'storage',
+      errorName: safeName(error),
+    })
+  }
+}
+
 export default {
   fetch: app.fetch,
-  scheduled(_controller, env) {
-    return runScheduledCheck(env)
+  async scheduled(controller, env) {
+    // The check goes first. Cleanup runs whether or not it was saved.
+    try {
+      await runScheduledCheck(env)
+    } finally {
+      await runRetention(env, controller.scheduledTime)
+    }
   },
 } satisfies ExportedHandler<Env>

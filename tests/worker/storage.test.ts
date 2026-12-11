@@ -32,9 +32,9 @@ function schemaNames(sql: SqlStorage) {
 }
 
 describe('migrations', () => {
-  it('creates the schema and records version 1 on construction', async () => {
+  it('creates the schema and records both versions on construction', async () => {
     await runInDurableObject(objectNamed('fresh'), (_, { storage }) => {
-      expect(appliedVersions(storage.sql)).toEqual([1])
+      expect(appliedVersions(storage.sql)).toEqual([1, 2])
       expect(schemaNames(storage.sql)).toEqual(
         expect.arrayContaining(['checks', 'checks_checked_at_idx']),
       )
@@ -51,20 +51,62 @@ describe('migrations', () => {
       applyMigrations(storage)
       applyMigrations(storage)
 
-      expect(appliedVersions(storage.sql)).toEqual([1])
+      expect(appliedVersions(storage.sql)).toEqual([1, 2])
     })
   })
 
   it('rolls back a failed migration together with its version record', async () => {
     await runInDurableObject(objectNamed('atomic'), (_, { storage }) => {
       const broken = {
-        version: 2,
+        version: 3,
         sql: 'CREATE TABLE half_done (id INTEGER); CREATE TABLE checks (id INTEGER);',
       }
 
       expect(() => applyMigrations(storage, [...MIGRATIONS, broken])).toThrow()
-      expect(appliedVersions(storage.sql)).toEqual([1])
+      expect(appliedVersions(storage.sql)).toEqual([1, 2])
       expect(schemaNames(storage.sql)).not.toContain('half_done')
+    })
+  })
+
+  it('upgrades a table holding 90 days of checks', async () => {
+    await runInDurableObject(objectNamed('large-upgrade'), (_, { storage }) => {
+      storage.sql.exec('DROP TABLE checks; DROP TABLE _sql_schema_migrations')
+      applyMigrations(storage, MIGRATIONS.slice(0, 1))
+      storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (
+           SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25920
+         )
+         INSERT INTO checks (
+           target_url, checked_at_ms, duration_ms, status_code, outcome,
+           request_json, response_body
+         )
+         SELECT 'https://target.test/', i, 1, 200, 'success', '{}',
+           printf('%.*c', 1000, 'a')
+         FROM n`,
+      )
+
+      applyMigrations(storage)
+
+      expect(appliedVersions(storage.sql)).toEqual([1, 2])
+    })
+  })
+
+  it('keeps rows saved before the retention migration, unexpired', async () => {
+    await runInDurableObject(objectNamed('upgrade'), (_, { storage }) => {
+      storage.sql.exec('DROP TABLE checks; DROP TABLE _sql_schema_migrations')
+      applyMigrations(storage, MIGRATIONS.slice(0, 1))
+      // The statement the previous release inserts with.
+      insertCheck(storage.sql, base)
+      const before = rows(storage.sql)
+
+      applyMigrations(storage)
+
+      expect(rows(storage.sql)).toEqual([
+        { ...before[0], response_body_expired: 0 },
+      ])
+      // A reverted release names its columns, so it can still insert.
+      insertCheck(storage.sql, base)
+      expect(rows(storage.sql)[1]?.response_body_expired).toBe(0)
     })
   })
 })
@@ -133,6 +175,7 @@ describe('saveCheck', () => {
             response_size_bytes: result.responseSizeBytes,
             response_truncated: 0,
             error_message: result.errorMessage,
+            response_body_expired: 0,
           },
         ])
       })
@@ -235,6 +278,16 @@ describe('checks constraints', () => {
         /SQLITE_(CONSTRAINT|MISMATCH)/,
       )
       expect(rows(storage.sql)).toEqual([])
+    })
+  })
+
+  it('rejects an expiry flag other than 0 or 1', async () => {
+    await runInDurableObject(objectNamed('expiry-flag'), (_, { storage }) => {
+      insertCheck(storage.sql, base)
+
+      expect(() =>
+        storage.sql.exec('UPDATE checks SET response_body_expired = 2'),
+      ).toThrow(/SQLITE_CONSTRAINT/)
     })
   })
 

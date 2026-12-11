@@ -83,6 +83,7 @@ const detail: CheckDetail = {
   responseContentType: 'text/html',
   responseSizeBytes: 70_000,
   responseTruncated: true,
+  responseBodyExpired: false,
   errorMessage: null,
 }
 
@@ -383,6 +384,49 @@ describe('row details', () => {
     const payload = await screen.findByText(detail.requestJson)
     expect(document.activeElement).not.toBe(document.body)
     expect(document.activeElement?.contains(payload)).toBe(true)
+  })
+
+  it('says that an expired response body was removed', async () => {
+    replies['/api/v1/checks/2'] = [
+      { body: { ...detail, responseBody: null, responseBodyExpired: true } },
+    ]
+    await expand()
+
+    expect(await screen.findByText('Response body expired')).toBeDefined()
+    expect(screen.queryByText('No response body was recorded.')).toBeNull()
+    expect(screen.getByText(/70,000 bytes/).textContent).toContain(
+      'was truncated',
+    )
+  })
+
+  const gone = {
+    status: 404,
+    body: { error: { code: 'not_found', message: 'Check not found' } },
+  }
+
+  it('explains a deleted check without offering a retry', async () => {
+    replies['/api/v1/checks/2'] = [gone]
+    await expand()
+
+    expect(
+      await screen.findByText(/no longer in the history.*after 90 days/),
+    ).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByText('Loading details…')).toBeNull()
+  })
+
+  it('drops the retry when it finds the check deleted', async () => {
+    replies['/api/v1/checks/2'] = [failure]
+    await expand()
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+
+    replies['/api/v1/checks/2'] = [gone]
+    await userEvent.click(retry)
+
+    expect(await screen.findByText(/no longer in the history/)).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
   })
 
   it('names each payload region after its check', async () => {

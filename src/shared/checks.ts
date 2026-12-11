@@ -41,13 +41,15 @@ export type CheckList = {
 export type CheckDetail = CheckSummary & {
   // The JSON text that was sent, exactly as sent.
   requestJson: string
-  // Null when no body was received or it could not be read.
+  // Null when no body was received, it could not be read, or it has expired.
   responseBody: string | null
   responseContentType: string | null
   // Size of the full body. Null when it was never measured.
   responseSizeBytes: number | null
   // True when the byte cap left part of the body out of `responseBody`.
   responseTruncated: boolean
+  // True when a stored body was removed because of its age.
+  responseBodyExpired: boolean
   errorMessage: string | null
 }
 

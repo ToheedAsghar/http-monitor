@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import { fetchCheck } from './checks-api'
+import { fetchCheck, NotFoundError } from './checks-api'
 import { RetryNotice } from './RetryNotice'
 
 type PayloadProps = {
@@ -32,14 +32,18 @@ function useCheckDetail(id: string) {
       try {
         return await fetchCheck(id, signal)
       } catch (error) {
+        // A deleted check is an answer, not a failure to retry.
+        if (error instanceof NotFoundError) return null
         if (!signal.aborted) setMessage((error as Error).message)
         throw error
       }
     },
-    // A saved check never changes.
+    // A saved check changes only when retention removes its body or the whole
+    // record, days after it was saved. A copy loaded before that is kept while
+    // the panel is open, and briefly after, rather than fetched again.
     staleTime: Infinity,
   })
-  return { ...query, message: query.data ? null : message }
+  return { ...query, message: query.data === undefined ? message : null }
 }
 
 export function CheckDetailPanel({ id, label }: { id: string; label: string }) {
@@ -53,7 +57,14 @@ export function CheckDetailPanel({ id, label }: { id: string; label: string }) {
 
   return (
     <div ref={panel} tabIndex={-1}>
-      {!data && message === null && <p role="status">Loading details…</p>}
+      {/* One element for both, so that the change is announced. */}
+      {(data === null || (data === undefined && message === null)) && (
+        <p role="status">
+          {data === null
+            ? 'This check is no longer in the history. Records are deleted after 90 days.'
+            : 'Loading details…'}
+        </p>
+      )}
       {message !== null && (
         <RetryNotice
           message={`Could not load details. ${message}`}
@@ -72,7 +83,10 @@ export function CheckDetailPanel({ id, label }: { id: string; label: string }) {
             <dt>Response size</dt>
             <dd>
               {size}
-              {data.responseTruncated && ' (stored body is truncated)'}
+              {data.responseTruncated &&
+                (data.responseBodyExpired
+                  ? ' (stored body was truncated)'
+                  : ' (stored body is truncated)')}
             </dd>
           </dl>
           {data.errorMessage !== null && (
@@ -83,7 +97,11 @@ export function CheckDetailPanel({ id, label }: { id: string; label: string }) {
           )}
           <Payload title="Request JSON" label={label} text={data.requestJson} />
           {data.responseBody === null ? (
-            <p>No response body was recorded.</p>
+            <p>
+              {data.responseBodyExpired
+                ? 'Response body expired'
+                : 'No response body was recorded.'}
+            </p>
           ) : (
             <Payload
               title="Response body"

@@ -33,6 +33,14 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX checks_checked_at_idx ON checks (checked_at_ms);
     `,
   },
+  {
+    // Only adds a column, so that a reverted release can still read and insert.
+    version: 2,
+    sql: `
+      ALTER TABLE checks ADD COLUMN response_body_expired INTEGER NOT NULL
+          DEFAULT 0 CHECK (response_body_expired IN (0, 1));
+    `,
+  },
 ]
 
 // Each migration commits with its version record, so a rerun is safe.

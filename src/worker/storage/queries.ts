@@ -113,6 +113,7 @@ type DetailRow = SummaryRow & {
   response_content_type: string | null
   response_size_bytes: number | null
   response_truncated: number
+  response_body_expired: number
   error_message: string | null
 }
 
@@ -121,7 +122,7 @@ export function getCheck(sql: SqlStorage, id: number): CheckDetail | null {
     .exec<DetailRow>(
       `SELECT ${SUMMARY_COLUMNS}, request_json, response_body,
           response_content_type, response_size_bytes, response_truncated,
-          error_message
+          response_body_expired, error_message
        FROM checks WHERE id = ?`,
       id,
     )
@@ -135,6 +136,7 @@ export function getCheck(sql: SqlStorage, id: number): CheckDetail | null {
     responseContentType: row.response_content_type,
     responseSizeBytes: row.response_size_bytes,
     responseTruncated: row.response_truncated === 1,
+    responseBodyExpired: row.response_body_expired === 1,
     errorMessage: row.error_message,
   }
 }
