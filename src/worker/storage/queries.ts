@@ -169,12 +169,14 @@ export const LATENCY_ROWS_SQL = `
 
 // The newest check of the target before the range, looking back over at most
 // `limit` saved checks of any target so that the read stays bounded after the
-// target changes. The time index serves the inner scan.
+// target changes. The time index serves the inner scan. MAX picks the newest,
+// because the order of the subquery is not kept by the outer query. Null when
+// none of those checks is of the target.
 export const PREVIOUS_LATENCY_ROW_SQL = `
-  SELECT checked_at_ms FROM (
+  SELECT MAX(checked_at_ms) AS checked_at_ms FROM (
     SELECT checked_at_ms, target_url FROM checks WHERE checked_at_ms < ?
     ORDER BY checked_at_ms DESC LIMIT ?
-  ) WHERE target_url = ? LIMIT 1`
+  ) WHERE target_url = ?`
 
 export type LatencyRows = {
   // Oldest first.
@@ -204,7 +206,7 @@ export function listLatencyRows(
     .toArray()
   const [previous] = sql
     .exec<{
-      checked_at_ms: number
+      checked_at_ms: number | null
     }>(PREVIOUS_LATENCY_ROW_SQL, fromMs, limit, targetUrl)
     .toArray()
   return {
