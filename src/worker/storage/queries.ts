@@ -140,3 +140,60 @@ export function getCheck(sql: SqlStorage, id: number): CheckDetail | null {
     errorMessage: row.error_message,
   }
 }
+
+// What the latency analysis needs from a saved check. No payloads.
+export type LatencyRow = {
+  id: number
+  checkedAtMs: number
+  durationMs: number
+  statusCode: number | null
+  outcome: CheckSummary['outcome']
+}
+
+export type ListLatencyRowsParams = {
+  // Compared with the saved target exactly.
+  targetUrl: string
+  // Both inclusive.
+  fromMs: number
+  toMs: number
+  limit: number
+}
+
+// The time index bounds the scan to the range, and it also yields rows in
+// time, then ID order, so no sort is needed. Newest first, so that the limit
+// drops the oldest rows.
+export const LATENCY_ROWS_SQL = `
+  SELECT id, checked_at_ms, duration_ms, status_code, outcome FROM checks
+  WHERE checked_at_ms BETWEEN ? AND ? AND target_url = ?
+  ORDER BY checked_at_ms DESC, id DESC LIMIT ?`
+
+// Oldest first. `capped` is true when more rows matched than the limit, and
+// only the newest `limit` of them are returned.
+export function listLatencyRows(
+  sql: SqlStorage,
+  { targetUrl, fromMs, toMs, limit }: ListLatencyRowsParams,
+): { rows: LatencyRow[]; capped: boolean } {
+  // One extra row shows whether the limit dropped any.
+  const rows = sql
+    .exec<Omit<SummaryRow, 'target_url'>>(
+      LATENCY_ROWS_SQL,
+      fromMs,
+      toMs,
+      targetUrl,
+      limit + 1,
+    )
+    .toArray()
+  return {
+    rows: rows
+      .slice(0, limit)
+      .reverse()
+      .map((row) => ({
+        id: row.id,
+        checkedAtMs: row.checked_at_ms,
+        durationMs: row.duration_ms,
+        statusCode: row.status_code,
+        outcome: row.outcome,
+      })),
+    capped: rows.length > limit,
+  }
+}

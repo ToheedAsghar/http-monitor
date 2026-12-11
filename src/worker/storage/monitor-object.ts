@@ -7,8 +7,10 @@ import {
   getCheck,
   insertCheck,
   listChecks,
+  listLatencyRows,
   summarize,
   type ListChecksParams,
+  type ListLatencyRowsParams,
   type SavedCheck,
 } from './queries'
 import { applyRetention } from './retention'
@@ -103,6 +105,10 @@ export class MonitorObject extends DurableObject<Env> {
 
   listChecks(params: ListChecksParams) {
     return listChecks(this.ctx.storage.sql, params)
+  }
+
+  listLatencyRows(params: ListLatencyRowsParams) {
+    return listLatencyRows(this.ctx.storage.sql, params)
   }
 
   getCheck(id: number) {
