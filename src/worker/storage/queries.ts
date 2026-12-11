@@ -30,6 +30,18 @@ export function insertCheck(sql: SqlStorage, result: CheckResult): SavedCheck {
   return { id, ...result }
 }
 
+// The same summary that the list returns for this row.
+export function summarize(check: SavedCheck): CheckSummary {
+  return toSummary({
+    id: check.id,
+    target_url: check.targetUrl,
+    checked_at_ms: check.checkedAtMs,
+    status_code: check.statusCode,
+    duration_ms: check.durationMs,
+    outcome: check.outcome,
+  })
+}
+
 export type ListChecksParams = {
   limit: number
   // At most one of these is set. They hold saved IDs, exclusive.

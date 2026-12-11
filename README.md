@@ -2,7 +2,7 @@
 
 Techmanion full-stack take-home assessment. The goal is a dashboard that checks `https://httpbin.org/anything` every five minutes, sends fresh randomized JSON with each request, and shows saved results live. Reviewers can inspect past responses and recover missed rows after a browser disconnect.
 
-**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite, and the REST API serves history and check details. The history view, live updates, and the automated CI and deployment workflow are pending.
+**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite, the REST API serves history and check details, and `/api/v1/live` broadcasts each saved check. The history view, the dashboard's live updates, and the automated CI and deployment workflow are pending.
 
 **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Live demo:** Cloudflare Workers free tier, deployment pending.
 
@@ -63,7 +63,7 @@ flowchart LR
     DO -->|"check.created after save"| UI
 ```
 
-The scheduled Worker owns the outbound check. One Durable Object owns storage and will own live connections. It will broadcast each result after it is committed to SQLite. The React dashboard will show check time, outcome or HTTP status, and duration in a responsive table. A keyboard-accessible detail control will reveal the request JSON, response body, or error. Loading, empty, error, and reconnecting states will distinguish the common dashboard conditions.
+The scheduled Worker owns the outbound check. One Durable Object owns storage and live connections. It broadcasts each result after it is committed to SQLite. The React dashboard will show check time, outcome or HTTP status, and duration in a responsive table. A keyboard-accessible detail control will reveal the request JSON, response body, or error. Loading, empty, error, and reconnecting states will distinguish the common dashboard conditions.
 
 | Choice                                         | Reason                                                                                                                                                                                                                                                             |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -76,15 +76,17 @@ References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/
 
 ### REST and WebSocket contract
 
-The two `checks` routes are available. The live route is planned. Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
+All three routes are available. Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
 
-| Endpoint                 | Purpose                                                                                                                                                        |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100. |
-| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                          |
-| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary.                                                                    |
+| Endpoint                 | Purpose                                                                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100.          |
+| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                   |
+| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected. |
 
-The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, and `500` for an unexpected failure.
+The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, `426` for a live request that is not an upgrade, `503` for a live request beyond the connection limit, and `500` for an unexpected failure.
+
+A text `ping` on the socket is answered with `pong` without waking a hibernating object. Any other message closes the socket with code `1008`. At most 100 sockets can be connected at once, and further upgrades are refused with the code `too_many_connections`. The socket is read-only, takes no credentials, and carries only data the list route already serves, so it does not check `Origin`. A failed delivery is logged and does not affect the saved row.
 
 Summaries carry an ID, opaque cursor, target URL, check time, status, duration, and outcome. The browser will open the socket first and buffer live events while fetching initial history or paging through records after its last synced cursor. It will then merge the two sources by ID. The browser uses the socket for live updates and uses REST for history, details, and reconnect recovery.
 
@@ -141,7 +143,7 @@ The **monitoring service** is the core component selected for comprehensive test
 | **React**                          | Test row rendering, loading, and error states with React Testing Library. Test reducer ordering and deduplication with overlapping history and live events.                               |
 | **Browser smoke test**             | Trigger a local check, confirm it appears live, refresh to verify history, then disconnect and reconnect to verify recovery. Repeat against the deployment using a real scheduled check.  |
 
-`npm run test -- --coverage` runs the Worker tests in local `workerd` via `@cloudflare/vitest-plugin`. Istanbul reports coverage, with a 90% line and branch gate on the monitoring component. These cover the checker, configuration, schema, and scheduled handler. Tests for history routes, live updates, recovery, and React are pending.
+`npm run test -- --coverage` runs the Worker tests in local `workerd` via `@cloudflare/vitest-plugin`. Istanbul reports coverage, with a 90% line and branch gate on the monitoring component. These cover the checker, configuration, schema, and scheduled handler. Worker tests also cover the history routes and the live socket. Tests for recovery and React are pending.
 
 The planned GitHub Actions quality job runs on pull requests and pushes to `main`. It installs locked dependencies, runs ESLint and Prettier, generates Worker types, typechecks, runs both Vitest projects, and builds the app. React tests will run in `jsdom` and share the Istanbul report. Reviewers will find the summary on the workflow run and the HTML report in its artifacts. The CI jobs are pending. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
 

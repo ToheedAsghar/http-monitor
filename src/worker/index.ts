@@ -3,6 +3,7 @@ import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
 import { publicUrl } from './public-url'
 import { apiError, checks } from './routes/checks'
+import { live } from './routes/live'
 import { getMonitor } from './storage/monitor-object'
 import type { SavedCheck } from './storage/queries'
 
@@ -11,6 +12,7 @@ export { MonitorObject } from './storage/monitor-object'
 const app = new Hono<{ Bindings: Env }>()
 
 app.route('/api/v1/checks', checks)
+app.route('/api/v1/live', live)
 
 app.notFound((c) => c.json(apiError('not_found', 'Route not found'), 404))
 

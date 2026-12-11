@@ -60,7 +60,12 @@ export type CheckCreated = {
 // The body of every failed `/api/v1` request.
 export type ApiError = {
   error: {
-    code: 'invalid_request' | 'not_found' | 'internal_error'
+    code:
+      | 'invalid_request'
+      | 'not_found'
+      | 'upgrade_required'
+      | 'too_many_connections'
+      | 'internal_error'
     message: string
   }
 }
