@@ -21,12 +21,12 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const VIEW_START = NOW - 24 * HOUR
 
-// The subquery runs as a co-routine, so the outer query stops it at the first
-// check of the target.
+// The subquery walks the time index down from the range, at most `limit`
+// rows, and the outer query takes the newest of them for the target.
 const PREVIOUS_PLAN = [
   'CO-ROUTINE (subquery-1)',
   'SEARCH checks USING INDEX checks_checked_at_idx (checked_at_ms<?)',
-  'SCAN (subquery-1)',
+  'SEARCH (subquery-1)',
 ]
 
 const success: CheckResult = {
@@ -673,10 +673,29 @@ describe('latency read cost', () => {
       expect(result.rows).toHaveLength(400)
       expect(result.capped).toBe(true)
       expect(result.previousMs).toBe(params.fromMs - 1)
-      // The range, then the one check just before it.
+      // The range up to the cap, then at most `limit` checks before it.
       expect(rowsRead).toHaveLength(2)
       expect(rowsRead[0]).toBeLessThanOrEqual(401)
-      expect(rowsRead[1]).toBeLessThanOrEqual(1)
+      expect(rowsRead[1]).toBeLessThanOrEqual(400)
+    })
+  })
+
+  it('also visits checks of other targets inside the range', async () => {
+    await runInDurableObject(getMonitor(env), (_, { storage }) => {
+      const { result, rowsRead } = readCost(storage, (insert) => {
+        // 300 checks of the target and 300 of another, interleaved.
+        for (let i = 0; i < 300; i++) {
+          insert({ checkedAtMs: NOW - i * MIN })
+          insert({ checkedAtMs: NOW - i * MIN, targetUrl: 'https://old.test/' })
+        }
+      })
+
+      expect(result.rows).toHaveLength(300)
+      expect(result.capped).toBe(false)
+      // The index walk is by time only, so it reads every check in the
+      // range, whatever its target, until the cap of the target is reached.
+      expect(rowsRead[0]).toBeGreaterThan(401)
+      expect(rowsRead[0]).toBeLessThanOrEqual(600)
     })
   })
 

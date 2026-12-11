@@ -158,7 +158,9 @@ Each check is compared with the successful checks of the same target saved in th
 
 **Warm-up.** A check has no baseline or forecast until the target has at least one hour of observed history before it, and that hour holds at least six successful checks. Until then `mean`, `standardDeviation` and `forecast` are `null`, and `sampleCount` still counts the successes. The dashboard says that the chart is warming up.
 
-**Lookback and cost.** The route reads 26 hours of metadata, the 24-hour view and two hours before it, so that checks at the left edge of the view have a baseline and a band of their own. The earlier checks feed the statistics and are not returned. One indexed query reads the ID, time, duration, status and outcome, with no payloads, newest first, capped at 400 rows. 26 hours of five-minute checks is 312 rows. The Worker tests check the SQLite query plan: it walks `checks_checked_at_idx` without a sort and reads at most 401 rows. A second query, bounded by the same cap, finds whether the target has a check before the lookback.
+**Lookback and cost.** The route reads 26 hours of metadata, the 24-hour view and two hours before it, so that checks at the left edge of the view have a baseline and a band of their own. The earlier checks feed the statistics and are not returned. One indexed query reads the ID, time, duration, status and outcome, with no payloads, newest first, capped at 400 rows. 26 hours of five-minute checks is 312 rows. The Worker tests check the SQLite query plan: it walks `checks_checked_at_idx` without a sort and stops after 401 rows of the target. The walk is by time only, so it also visits the checks of other targets saved in the same 26 hours. A second query looks back over at most 400 checks before the lookback to find whether the target has an earlier check.
+
+Each request to the route costs one Durable Object call with these two bounded reads, then an analysis that replays each point against the checks in its hour. Like `/api/v1/checks`, the route is public, unauthenticated and not cached. The live series sends no `Cache-Control`, because a cached response would defeat the live refresh. Caching and rate limiting are [future improvements](#future-improvements).
 
 **`partialHistory`** is `true` when the analysis near the start of the view may be missing earlier checks: either the read reached its cap, or the saved history does not reach back to the start of the lookback. Points near the start then warm up later, or their band rests on fewer errors. The dashboard shows a note.
 
@@ -218,7 +220,7 @@ The chart is drawn with [Recharts](https://recharts.github.io/en-US/api/Area/) a
 
 - It shows the measured latency, the rolling mean, the forecast made before each check, the estimated prediction band as a shaded area, and the forecast for the next check with its band.
 - Slow alerts and fast checks have their own markers. Failed checks are in a strip under the chart, aligned to the same time axis, with the outcome, HTTP status and elapsed time in their tooltip.
-- Lines break at failed checks and at missing runs, a gap of more than 7.5 minutes.
+- The latency line breaks at failed checks; every line breaks at missing runs, a gap of more than 7.5 minutes.
 - The latency axis is linear. With at least 20 successful checks in view, it ends at the larger of 250 ms and 1.25 × the nearest-rank 95th percentile of their durations. With fewer, it shows the full range, at least 250 ms. A success above the scale is drawn at the top edge with a triangle, and its exact latency is in the tooltip and the data table. Notes under the chart say when the band, mean or forecast goes above the scale.
 - Forecasts and alerts always use raw values. The check’s five-second timeout is unchanged, so a timeout is recorded at about 5000 ms in the failure strip.
 - The chart itself is hidden from assistive technology. Its caption explains what it shows, and a **Chart data as a table** disclosure lists every check, the next forecast and each missing interval. The alert list and the table can be reached and scrolled by keyboard. New alerts are announced in a polite live region.
@@ -403,6 +405,7 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 
 - **Operations:** Alert on missed or failing scheduled runs, and check the live URL after each automated deploy.
 - **Robust latency statistics:** Use the median and MAD for the baseline, so that one spike does not widen the band for an hour, and consider a 24-hour or time-of-day baseline once there is enough history.
+- **Read route limits:** Cache or rate-limit the public read routes, `/api/v1/checks` and `/api/v1/latency`, so that heavy traffic cannot keep the Durable Object busy. A cache must not hold the live latency series past the next saved check.
 - **Alert delivery:** Send `latency.alert` to a notification channel, with deduplication across consecutive failures. Alerts are logs only today.
 - **Time-range browsing:** Add date filters whose reads stay bounded, and use them in the dashboard.
 - **More endpoints:** Move to one Durable Object per monitor if load or isolation requires it, with a shared read model for summaries.
