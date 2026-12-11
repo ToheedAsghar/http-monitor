@@ -339,12 +339,12 @@ The **monitoring service** is the core component selected for comprehensive test
 | **Latency analysis**               | Baseline windows and warm-up, equal timestamps, the forecast and band, alert rules and margins, the forecast comparison, the latency route, its query plan and row cap, the demo series, and scheduled alert logs.                                                             |
 | **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, expired and deleted checks, loading, empty and error states, focus, and the latency chart, its scale, markers, data table and live refresh. |
 
-`npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold. On 2026-12-11, at `b8792a2`, the monitor had 100% line and branch coverage, and the whole project 98.7% of lines and 93.0% of branches, across 422 tests. CI writes the current figures to each run's job summary.
+`npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold. On 2026-12-11, at `b8792a2` (the source is unchanged since), the monitor had 100% line and branch coverage, and the whole project 98.7% of lines and 93.0% of branches, across 422 tests. CI writes the current figures to each run's job summary.
 
 Some tests inject failures on purpose, so a passing run prints a few error lines from `workerd`. These are expected:
 
 - `Uncaught (in promise) … injected: SQLITE_CONSTRAINT`, from the test in [`tests/worker/retention-recovery.test.ts`](tests/worker/retention-recovery.test.ts) that makes cleanup fail partway and checks that saving and broadcasting continue.
-- `disconnected: other end of WebSocketPipe was destroyed`, from tests that close live sockets.
+- `disconnected: other end of WebSocketPipe was destroyed`, from the tests in `latency-alerts.test.ts` and `retention-recovery.test.ts` that close their live socket as they finish, without waiting for the close handshake.
 
 The run passes when Vitest reports every test passed and the coverage gate holds.
 
@@ -371,13 +371,13 @@ Run these against a local server. What has been checked on the live URL is liste
    }).listen(8099, '127.0.0.1')
    ```
 
-   Put `TARGET_URL=http://127.0.0.1:8099/anything` in `.dev.vars` and restart `npm run dev`. Set the browser offline as in step 3, and wait until the dashboard shows that it is reconnecting. Then run:
+   Set `TARGET_URL=http://127.0.0.1:8099/anything` in `.dev.vars`, replacing any existing `TARGET_URL` line, and restart `npm run dev`. A local target is fine here, although the deployed target must be public, because this history stays on your machine. Set the browser offline as in step 3, and wait until the dashboard shows that it is reconnecting. Then run:
 
    ```sh
-   for i in $(seq 55); do curl -s -o /dev/null 'http://localhost:5173/cdn-cgi/local/scheduled'; done
+   for i in $(seq 55); do curl -s -o /dev/null 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'; done
    ```
 
-   Switch Offline off. Catch-up reads two pages, and each of the 55 checks appears exactly once. Remove the line from `.dev.vars` afterwards. Rows for the local target stay in the local history until `.wrangler/` is deleted.
+   Switch Offline off. Catch-up reads two pages (50 + 5), and each of the 55 checks appears exactly once. Restore the previous `TARGET_URL` afterwards. Rows for the local target stay in the local history until `.wrangler/` is deleted.
 
 ## Deployment
 
