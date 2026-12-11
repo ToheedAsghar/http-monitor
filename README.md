@@ -255,17 +255,21 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 - An unknown check ID and an unknown API route returned `404`, a `from` filter returned `400`, and `/api/v1/live` without an upgrade returned `426`.
 - A WebSocket client connected to `wss://http-monitor.toheed-asghar.workers.dev/api/v1/live` and had `ping` answered with `pong`. At 09:00:24 UTC it received `check.created` for the next scheduled run (ID 4, HTTP 200, 104 ms). The detail and list routes then returned that check.
 
-**After the first automated deployment** (verified by Codex on 2026-12-11):
+**After the first automated deployment** on 2026-12-11:
 
 - The dashboard URL returned HTTP 200.
 - The secure WebSocket answered a heartbeat.
-- The scheduled check at 3:15 PM PKT (10:15 UTC) got HTTP 200 from httpbin, and was retrievable through the history, detail and cursor catch-up APIs.
+- The scheduled check at 10:15 UTC got HTTP 200 from httpbin, and was retrievable through the history, detail and cursor catch-up APIs.
 
-**In a browser on 2026-12-11, 15:15 to 15:26 UTC**, against the release of `main` at `315e757` deployed by [GitHub Actions run 48782360629](https://github.com/ToheedAsghar/http-monitor/actions/runs/48782360629). Verified by Claude Code with a Playwright script driving Chromium 160. Only genuine scheduled runs were used, and nothing was triggered or written.
+**In a browser on 2026-12-11, 15:15 to 15:46 UTC**, against the release of `main` at `315e757` deployed by [GitHub Actions run 48782360629](https://github.com/ToheedAsghar/http-monitor/actions/runs/48782360629). The checks ran in Chromium 160 under browser automation. Only genuine scheduled runs were used, and nothing was triggered or written.
 
 - **Live row and reload.** The dashboard showed “Live updates connected.” at 15:15:08 with checks up to ID 78. The scheduled check at 15:15:24 (ID 79, HTTP 200, 357 ms) arrived as `check.created` over the WebSocket, and its row was visible by 15:15:26 without a page navigation. After a reload, ID 79 was still at the top and the 50 rows had no duplicates.
-- **Disconnect across a scheduled run.** At 15:21:33, with ID 80 the newest row, the browser was set offline with Chromium’s network emulation, the mechanism behind the DevTools **Offline** setting. At 15:22:12 the page showed “Reconnecting to live updates…” and kept its 50 rows. The scheduled check at 15:25:24 (ID 81, HTTP 200, 330 ms) was saved while the page was offline and was not shown. The emulation did not close the socket on the server, which received the close only when the network came back at 15:26:15. The page was connected again a second later. It requested catch-up from the cursor for ID 80, and Chromium also released a `check.created` frame for ID 81 that it had held back while offline. ID 81 was the only check saved after ID 80, so the catch-up response would include it as well. It appeared exactly once among the 51 rows and was still there after another reload.
-- **Scheduled log events.** `wrangler tail http-monitor --format json` streams the Worker’s logs live and read-only. It showed the `*/5 * * * *` scheduled invocations logging `check.saved` for IDs 79 and 81 with the outcomes above, and for ID 80 at 15:20:24 (HTTP 200, 39 ms).
+- **Disconnect across a scheduled run**, from 15:44 to 15:46 UTC:
+  - **Offline.** At 15:44:37, with ID 84 the newest row, the browser was set offline with Chromium’s network emulation, and the test closed the page’s WebSocket connection to the Worker. Until the network came back, the test refused every new socket. The Worker logged the socket close at 15:44:37 and accepted no new socket from the page until 15:46:16. The page showed “Reconnecting to live updates…” and kept its 50 rows.
+  - **Missed run.** The scheduled check at 15:45:24 (ID 85, HTTP 200, 311 ms) was saved while the page was offline, and it was not shown.
+  - **Reconnect.** The network came back at 15:46:15, and the page was connected again within a second. Its catch-up request from the cursor for ID 84 returned exactly one check, ID 85. No `check.created` frame for ID 85 reached the page, so catch-up was the only way it could arrive.
+  - **Result.** ID 85 appeared exactly once among the 51 rows, and it was still there after a reload.
+- **Scheduled log events.** `wrangler tail http-monitor --format json` streams the Worker’s logs live and read-only. It showed the `*/5 * * * *` scheduled invocations logging `check.saved` for IDs 79, 80, 81 and 85, with the same outcomes as the saved rows. For example, ID 80 at 15:20:24 got HTTP 200 in 39 ms.
 
 **Still pending.** Find a scheduled `check.saved` event in the Worker’s persisted logs in Cloudflare Observability, for example `checkId` 79 at 15:15:24 UTC on 2026-12-11. The live tail above shows the same log line, but it does not read the Observability store. This check needs the Cloudflare dashboard, or an API token with read access to Workers Observability.
 
