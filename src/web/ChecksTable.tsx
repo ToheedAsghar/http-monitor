@@ -2,7 +2,7 @@ import { memo, useState } from 'react'
 import type { CheckOutcome, CheckSummary } from '../shared/checks'
 import { CheckDetailPanel } from './CheckDetailPanel'
 
-const OUTCOMES: Record<CheckOutcome, string> = {
+export const OUTCOMES: Record<CheckOutcome, string> = {
   success: 'Success',
   http_error: 'HTTP error',
   timeout: 'Timeout',

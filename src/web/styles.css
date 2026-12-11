@@ -4,6 +4,14 @@
   --color-text: light-dark(#1c2024, #e8eaed);
   --color-muted: light-dark(#5a636c, #a3acb5);
   --color-border: light-dark(#d5dae0, #343a41);
+  /* The latency chart's inks. */
+  --viz-actual: light-dark(#257de0, #338ced);
+  --viz-forecast: light-dark(#f47230, #e76624);
+  --viz-mean: light-dark(#666666, #9c9c9c);
+  --viz-alert: light-dark(#dc3c3d, #eb6263);
+  --viz-fast: light-dark(#008a17, #0aac23);
+  --viz-grid: light-dark(#e7e7e7, #303030);
+  --viz-axis: light-dark(#8a8a8a, #6b6b6b);
   font-family: system-ui, sans-serif;
   line-height: 1.5;
 }
@@ -145,6 +153,183 @@ button {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* Latency chart */
+
+.latency-chart {
+  margin: 0;
+}
+
+.latency-chart figcaption p,
+.chart-notes {
+  margin: 0.5rem 0 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.chart-notes {
+  padding-left: 1.25rem;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.recharts-cartesian-axis-tick-value {
+  fill: var(--color-muted);
+  font-size: 0.75rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 1.25rem;
+  height: 0.75rem;
+  color: var(--viz-actual);
+  background: linear-gradient(currentColor, currentColor) no-repeat center /
+    100% 2px;
+}
+
+.swatch-mean {
+  color: var(--viz-mean);
+  background: repeating-linear-gradient(
+      90deg,
+      currentColor 0 6px,
+      transparent 6px 10px
+    )
+    no-repeat center / 100% 2px;
+}
+
+.swatch-forecast {
+  color: var(--viz-forecast);
+  background: repeating-linear-gradient(
+      90deg,
+      currentColor 0 2px,
+      transparent 2px 5px
+    )
+    no-repeat center / 100% 2px;
+}
+
+.swatch-band {
+  background: color-mix(in srgb, var(--viz-forecast) 20%, transparent);
+}
+
+.swatch-next,
+.swatch-fast {
+  width: 0.75rem;
+  border: 2px solid var(--viz-forecast);
+  border-radius: 50%;
+  background: none;
+}
+
+.swatch-fast {
+  border-color: var(--viz-fast);
+}
+
+.swatch-slow {
+  width: 0.75rem;
+  background: var(--viz-alert);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.swatch-overflow {
+  width: 0.875rem;
+  background: var(--viz-alert);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.swatch-failure {
+  width: 0.75rem;
+  color: var(--viz-alert);
+  background:
+    linear-gradient(
+      45deg,
+      transparent 43%,
+      currentColor 43% 57%,
+      transparent 57%
+    ),
+    linear-gradient(
+      -45deg,
+      transparent 43%,
+      currentColor 43% 57%,
+      transparent 57%
+    );
+}
+
+.marker-slow,
+.marker-overflow.alert {
+  fill: var(--viz-alert);
+  stroke: var(--color-surface);
+  stroke-width: 2px;
+}
+
+.marker-overflow {
+  fill: var(--color-text);
+  stroke: var(--color-surface);
+  stroke-width: 2px;
+}
+
+.marker-fast {
+  fill: var(--color-surface);
+  stroke: var(--viz-fast);
+  stroke-width: 2px;
+}
+
+.marker-next {
+  fill: var(--color-surface);
+  stroke: var(--viz-forecast);
+  stroke-width: 2px;
+}
+
+.marker-failure {
+  stroke: var(--viz-alert);
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+}
+
+.chart-tooltip {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.25rem;
+  background: var(--color-surface);
+  font-size: 0.875rem;
+}
+
+.latency-table {
+  margin-top: 0.75rem;
+}
+
+summary {
+  min-height: 2.75rem;
+  align-content: center;
+  cursor: pointer;
+}
+
+.table-scroll {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.table-scroll table {
+  font-size: 0.875rem;
+}
+
+.table-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
 }
 
 /* Four columns must fit a 320px screen without sideways scrolling. */
