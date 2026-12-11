@@ -35,12 +35,14 @@ The nonsecret defaults are in [`wrangler.jsonc`](wrangler.jsonc). To override th
 
 | Variable               | Default or source                                | Purpose                                                    |
 | ---------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| `TARGET_URL`           | `https://httpbin.org/anything`                   | `http` or `https` URL, without credentials, that is POSTed |
+| `TARGET_URL`           | `https://httpbin.org/anything`                   | Public target of the scheduled JSON POST, see below        |
 | `TIMEOUT_MS`           | `5000`                                           | Timeout for the request and body read                      |
 | `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB; at most 1 MiB   |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions secret for the planned deploy job | Authorizes deployment to the designated Cloudflare account |
 
 The Worker does not read `CLOUDFLARE_API_TOKEN`, and nothing uses it until a deploy job exists.
+
+**The target must be public.** Its URL is shown in the history, and so is the response, which an echoing service such as httpbin fills with details of the request. Point `TARGET_URL` only at a public endpoint, with no secret anywhere in the URL, the path included. It must be an `http` or `https` URL: one with credentials, a query string or a fragment is refused, and the check does not run. The checker sends no credentials of its own.
 
 ### Commands
 
@@ -102,12 +104,12 @@ If the first history request fails, live rows are shown, and the request is retr
 
 ### Stack rationale
 
-| Choice                                         | Reason                                                                                                                                                                                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **TypeScript and Hono on Cloudflare Workers**  | A small REST API and a managed scheduler fit the single-endpoint workload. Cloudflare Cron runs independently of dashboard visits. Hono on Workers differs from the brief’s preferred Node.js server, but it lets the scheduler and API share the free deployment.  |
-| **SQLite in a Durable Object**                 | A single endpoint at five-minute intervals creates 288 checks per day. The main queries are recent history, cursor catch-up, and time ranges. One indexed table covers them, and the same object can publish rows without a separate database or messaging service. |
-| **Hibernating WebSockets**                     | The browser receives a result when it is saved. Idle sockets stay connected while the object hibernates. SQLite remains the source of truth for recovery.                                                                                                           |
-| **React, Vite, TanStack Query, and a reducer** | React matches the preferred frontend. The Cloudflare Vite plugin keeps the API and assets on one origin. TanStack Query handles request state, and a reducer keeps merging by ID explicit and testable.                                                             |
+| Choice                                         | Reason                                                                                                                                                                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **TypeScript and Hono on Cloudflare Workers**  | A small REST API and a managed scheduler fit the single-endpoint workload. Cloudflare Cron runs independently of dashboard visits. Hono on Workers differs from the brief’s preferred Node.js server, but it lets the scheduler and API share the free deployment. |
+| **SQLite in a Durable Object**                 | A single endpoint at five-minute intervals creates 288 checks per day. The main queries are recent history and cursor catch-up. One indexed table covers them, and the same object can publish rows without a separate database or messaging service.              |
+| **Hibernating WebSockets**                     | The browser receives a result when it is saved. Idle sockets stay connected while the object hibernates. SQLite remains the source of truth for recovery.                                                                                                          |
+| **React, Vite, TanStack Query, and a reducer** | React matches the preferred frontend. The Cloudflare Vite plugin keeps the API and assets on one origin. TanStack Query handles request state, and a reducer keeps merging by ID explicit and testable.                                                            |
 
 References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [React and Vite on Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/react/) · [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
 
@@ -115,21 +117,25 @@ References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/
 
 Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
 
-| Endpoint                 | Purpose                                                                                                                                                                                                   |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, reconnect catch-up with `after`, and optional ISO 8601 `from` and `to` filters. Default to 50 rows and cap each page at 100. |
-| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                                                     |
-| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected.                                   |
+| Endpoint                 | Purpose                                                                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100.          |
+| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                   |
+| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected. |
 
-Summaries carry an ID, opaque cursor, target URL, check time, status, duration and outcome. The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined, `from` is inclusive, `to` is exclusive, and both need a time zone. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. The dashboard does not use `from` or `to`.
+Summaries carry an ID, opaque cursor, target URL, check time, status, duration and outcome. The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist.
 
 Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, `426` for a live request that is not an upgrade, `503` for a live request beyond the connection limit, and `500` for an unexpected failure.
 
 A text `ping` on the socket is answered with `pong` without waking a hibernating object. Any other message closes the socket with code `1008`. At most 100 sockets can be connected at once, and further upgrades are refused with the code `too_many_connections`. The socket is read-only, takes no credentials, and carries only data the list route already serves, so it does not check `Origin`. A failed delivery is logged and does not affect the saved row.
 
+### Deferred: date filters
+
+V1 has no `from` or `to` filters. Pages are ordered by save order, while a date range matches on check time, so a filtered request could scan and sort every matching row to return one page. The dashboard does not use date filters, so they wait for a design that keeps reads bounded.
+
 ## Database schema
 
-The migration is in [`src/worker/storage/migrations.ts`](src/worker/storage/migrations.ts). It stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index serves time-range queries. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`.
+The migration is in [`src/worker/storage/migrations.ts`](src/worker/storage/migrations.ts). It stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index is kept for the deferred date filters and later latency analysis; no current query uses it. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`.
 
 <details>
 <summary>SQLite schema</summary>
@@ -172,7 +178,7 @@ The **monitoring service** is the core component selected for comprehensive test
 | Layer                              | What the tests cover                                                                                                                                                           |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Monitoring service**             | The randomized JSON POST, duration, successful and non-2xx responses, timeouts, network failures, body-read failures, streaming truncation and configuration validation.       |
-| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination, save-before-broadcast and the live socket.                        |
+| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination and its read cost, save-before-broadcast and the live socket.      |
 | **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, loading, empty and error states, and focus. |
 
 `npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold.
@@ -226,6 +232,6 @@ The planned deploy job will run only on a passing push to `main`, with `CLOUDFLA
 
 - **Deployment:** Deploy to Cloudflare and add the CI deploy job.
 - **Optional assessment enhancement:** Consider rolling latency statistics, anomaly markers, a simple forecast and alerts once the core is verified. V1 includes no optional enhancement.
-- **Time-range browsing:** Use the API’s `from` and `to` filters in the dashboard.
+- **Time-range browsing:** Add date filters whose reads stay bounded, and use them in the dashboard.
 - **Retention:** Measure payload sizes and storage growth before setting a retention window or archiving older bodies.
 - **More endpoints:** Move to one Durable Object per monitor if load or isolation requires it, with a shared read model for summaries.

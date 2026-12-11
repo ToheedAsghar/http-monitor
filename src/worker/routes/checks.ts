@@ -28,21 +28,17 @@ const cursor = z.string().transform((value, context) => {
   return z.NEVER
 })
 
-// A time zone is required, so a bound never depends on the server's.
-const time = z.iso.datetime({ offset: true }).transform((value) => {
-  // Stored times are whole milliseconds. Rounding a finer bound up keeps both
-  // `>= from` and `< to` exact, while `Date.parse` alone would round down.
-  const finer = /\.\d{3}\d*[1-9]/.test(value)
-  return Date.parse(value) + (finer ? 1 : 0)
-})
+// Date filters are deferred. They are refused, because ignoring one would
+// answer with rows the client asked to leave out.
+const unsupported = z.never().optional()
 
 const listQuery = z
   .object({
     limit: limit.optional(),
     before: cursor.optional(),
     after: cursor.optional(),
-    from: time.optional(),
-    to: time.optional(),
+    from: unsupported,
+    to: unsupported,
   })
   .refine(
     ({ before, after }) => before === undefined || after === undefined,
@@ -53,8 +49,8 @@ const EXPECTED: Record<string, string> = {
   limit: `limit must be a whole number from 1 to ${MAX_LIMIT}`,
   before: 'before must be a cursor returned by this API',
   after: 'after must be a cursor returned by this API',
-  from: 'from must be an ISO 8601 date and time with a time zone',
-  to: 'to must be an ISO 8601 date and time with a time zone',
+  from: 'from is not supported. Page through history with before or after',
+  to: 'to is not supported. Page through history with before or after',
 }
 
 const detailParam = z.object({
@@ -76,13 +72,11 @@ export const checks = new Hono<{ Bindings: Env }>()
       return c.json(apiError('invalid_request', message), 400)
     }),
     async (c) => {
-      const { limit, before, after, from, to } = c.req.valid('query')
+      const { limit, before, after } = c.req.valid('query')
       const page = await getMonitor(c.env).listChecks({
         limit: limit ?? DEFAULT_LIMIT,
         beforeId: before,
         afterId: after,
-        fromMs: from,
-        toMs: to,
       })
       return c.json(page)
     },

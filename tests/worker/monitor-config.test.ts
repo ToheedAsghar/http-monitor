@@ -25,6 +25,22 @@ describe('parseMonitorConfig', () => {
     expect(config.targetUrl).toBe('http://localhost:8080/health')
   })
 
+  // A query or fragment could carry a secret into the public history.
+  it.each([
+    'https://example.com/?token=hunter2',
+    'https://example.com/path#hunter2',
+    'https://example.com/path?',
+    'https://example.com/path#',
+    'https://example.com/?#',
+  ])('rejects TARGET_URL %j without echoing it', (TARGET_URL) => {
+    expect(() => parseMonitorConfig({ ...valid, TARGET_URL })).toThrow(
+      expect.objectContaining({
+        message:
+          'TARGET_URL must be an http or https URL without credentials, a query string or a fragment',
+      }),
+    )
+  })
+
   it.each([
     undefined,
     '',

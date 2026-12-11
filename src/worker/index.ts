@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
-import { loggableUrl } from './loggable-url'
 import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
+import { publicUrl } from './public-url'
 import { apiError, checks } from './routes/checks'
 import { live } from './routes/live'
 import { getMonitor } from './storage/monitor-object'
@@ -28,7 +28,7 @@ app.onError((error, c) => {
 
 // Errors are rethrown so the invocation is reported as failed.
 async function runScheduledCheck(env: Env): Promise<void> {
-  const targetUrl = loggableUrl(env.TARGET_URL)
+  const targetUrl = publicUrl(env.TARGET_URL)
 
   let config: MonitorConfig
   try {
