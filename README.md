@@ -381,15 +381,12 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
   - **Result.** ID 85 appeared exactly once among the 51 rows, and it was still there after a reload.
 - **Scheduled log events.** `wrangler tail http-monitor --format json` streams the Worker’s logs live and read-only. It showed the `*/5 * * * *` scheduled invocations logging `check.saved` for IDs 79, 80, 81 and 85, with the same outcomes as the saved rows. For example, ID 80 at 15:20:24 got HTTP 200 in 39 ms.
 
-**Latency analysis, pending.** These need the feature to be merged and deployed by the GitHub Actions workflow, and have not been done yet:
+**Option A in production on 2026-12-11, 18:00 to 18:10 UTC.** The quality and deploy jobs passed for main merge commit `43bcebe3e5867f4f98e1f331145d2f1c3ab461ee`. Cloudflare reported version `9bcc5427-d00e-459c-a130-16a66b65563a` serving 100% of traffic before and after the smoke test. Playwright drove Chromium 160.0.8195.19 against the deployed dashboard. [GitHub Actions run 48842035579](https://github.com/ToheedAsghar/http-monitor/actions/runs/48842035579)
 
-- Open the dashboard and see the latency chart for real saved checks.
-- See a real scheduled check add a point to the chart and a row to the history without a reload.
-- Go offline across a scheduled run and see the chart refresh once after catch-up.
-- Open `/?demo=spike` and see the labelled demo, then return to live data.
-- Find a `latency.alert` event for a real failed or slow check, if one happens, with `wrangler tail`.
-
-**Still pending.** Find a scheduled `check.saved` event in the Worker’s persisted logs in Cloudflare Observability, for example `checkId` 79 at 15:15:24 UTC on 2026-12-11. The live tail above shows the same log line, but it does not read the Observability store. This check needs the Cloudflare dashboard, or an API token with read access to Workers Observability.
+- Scheduled check **113** started at **18:05:24.241 UTC** and returned HTTP 200 in 44 ms. Its `check.created` WebSocket frame arrived at 18:05:24.576. The chart and history showed the check by 18:05:25.889 without navigation, and both still showed it after a reload at 18:05:28.190.
+- The test closed the production WebSocket and took Chromium offline at 18:05:29.255, with 113 as the newest check. An independent REST read found check **114** while Chromium was offline. It started at **18:10:24.268 UTC** and returned HTTP 200 in 92 ms. After reconnect began at 18:10:28.502, the history request using the `after` cursor for 113 returned only 114 at 18:10:29.299. The browser recovered 114 through REST. The chart refreshed once, and by 18:10:30.009 the check appeared exactly once in both history and the chart's data table.
+- At a 375 px viewport, `/?demo=spike` was labelled as synthetic and showed the capped spike's exact **900 ms** latency in the tooltip and data table. **Return to live data** restored the production chart with check 114.
+- The Wrangler live tail showed `check.saved` for both IDs from the `*/5 * * * *` Cron trigger. Neither check qualified for `latency.alert`, so production alert-log verification is pending. The Cloudflare Observability query for the persisted `check.saved` event for 113 returned HTTP 403 with the available credentials. Verification of that persisted event is pending Observability read access.
 
 ## Assumptions and trade-offs
 
