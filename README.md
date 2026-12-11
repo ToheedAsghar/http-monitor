@@ -6,6 +6,21 @@ Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://
 
 **Current status:** The monitor and dashboard are deployed on Cloudflare Workers. The first deployment was made manually with Wrangler. Automated deployment from GitHub Actions first succeeded on `main` on 2026-12-11. See [Deployment](#deployment) and [what has been verified](#production-verification).
 
+## Key decisions
+
+Each decision is explained where it applies:
+
+- **Cloudflare Workers, Hono and one SQLite Durable Object** instead of a Node.js server and a separate database. See [stack rationale](#stack-rationale).
+- **WebSockets for live updates**, not polling or server-sent events. See [why WebSockets](#why-websockets-not-polling-or-sse).
+- **Save first, then broadcast**, so the browser never shows a check that is not stored. See [architecture](#architecture).
+- **REST catch-up from an opaque save-order cursor** after every reconnect, so no saved check is missed. See [state management](#state-management).
+- **The monitoring service as the comprehensively tested core.** See [testing and CI](#testing-and-ci).
+- **Bodies kept for 7 days and records for 90**, cleaned up in bounded daily batches. See [data retention](#data-retention).
+- **Date filters deferred** until their reads can stay bounded. See [deferred: date filters](#deferred-date-filters).
+- **A one-hour baseline, exponential smoothing and an estimated prediction band**, with conventional starting values that were not tuned. See [latency analysis](#latency-analysis-option-a).
+- **Recharts, loaded separately**, with a text table as the accessible view. See [the chart](#the-chart).
+- What V1 deliberately leaves out is under [assumptions and trade-offs](#assumptions-and-trade-offs) and [future improvements](#future-improvements).
+
 ## Run locally
 
 Use Node.js **24.24.0** as pinned in [`.nvmrc`](.nvmrc). npm is used with the committed lockfile. The local Worker and its bindings run through the Cloudflare Vite plugin.
@@ -85,6 +100,8 @@ One Worker serves the dashboard assets and the API from the same origin. The sch
 | `src/web/`              | Dashboard, API client, live connection logic and reducer           |
 | `tests/`                | Tests for the `workerd` and `jsdom` environments                   |
 
+**Why save before broadcast.** A check is sent to the browser only after SQLite has stored it, and a failed save sends nothing. So every row a browser shows can be read again through REST while it is retained, and catch-up after a disconnect returns the same rows under the same IDs, which the reducer merges without duplicates. Broadcasting first would be marginally faster, but a browser could then show a check that was never stored and that disappears on reload.
+
 ### Dashboard
 
 A responsive table shows each check’s time in the viewer’s time zone, its outcome and HTTP status, and its duration. Each row has a keyboard-accessible **Details** button that loads the request JSON, response body, metadata and error. Payloads are rendered as text only. If retention has removed the body, the panel says “Response body expired”. If the whole record has been deleted since the row was loaded, it says that the check is no longer in the history, with no retry. **Load older** pages back through history. Loading, empty, error and reconnecting states are shown, and rows stay on screen while reconnecting.
@@ -117,6 +134,12 @@ If the first history request fails, live rows are shown, and the request is retr
 | **React, Vite, TanStack Query, and a reducer** | React matches the preferred frontend. The Cloudflare Vite plugin keeps the API and assets on one origin. TanStack Query handles request state, and a reducer keeps merging by ID explicit and testable.                                                            |
 
 References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [React and Vite on Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/react/) · [WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
+
+#### Why WebSockets, not polling or SSE
+
+- **Polling** is the simplest option, but every poll is a request to the Durable Object even when nothing changed, and a new check waits up to one poll interval to appear. With one check every five minutes, almost every poll would return nothing.
+- **Server-sent events (SSE)** fit one-way updates. Durable Objects, though, can [hibernate](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) only as WebSocket servers. An SSE stream is an open response, so the object would stay in memory, and be billed for its duration, for as long as a dashboard is open.
+- **Hibernating WebSockets** keep idle dashboards connected without keeping the object in memory, and deliver a saved check at once. The socket only carries notifications. REST stays the source for history, details and catch-up, so an event lost with a broken socket is recovered by the catch-up when the socket is replaced, on its close event or when the heartbeat finds it unresponsive.
 
 ## REST and WebSocket contract
 
@@ -181,6 +204,8 @@ This is an estimated [prediction band](https://otexts.com/fpp3/prediction-interv
 
 Smoothing has the lower error because one spike does not become the next forecast in full. It is one fixture, not a general claim.
 
+**Why α = 0.3.** It is a common starting value and was not tuned on this data. It gives the latest check 30% of the weight and the five checks before it most of the rest, so the forecast absorbs about 83% of a lasting change after five checks, while one spike moves it by only 30% of the jump. The fixture above is the only comparison made. Tuning α needs more history.
+
 ### Alert rules
 
 Each check has at most one alert, with one or more reasons:
@@ -190,6 +215,8 @@ Each check has at most one alert, with one or more reasons:
 - **`above_forecast`**: a success above the upper band, and at least 50 ms above the forecast.
 
 A success below the lower band is marked **fast**. It is shown, but it is not an alert. The rules use the measured duration, never a value capped for display.
+
+**Why 3 standard deviations and 50 ms.** Three standard deviations is a conventional threshold for an outlier and was not tuned on this data. If latency were normally distributed, about 0.13% of successes would exceed it. Latency has a long right tail and the hourly sample is small, so the real rate is higher. The 0.13% applies to `above_mean` only; `above_forecast` uses the upper band, forecast + 2 × RMSE. Separately, a quiet hour can give a very small deviation or forecast error, so both slow rules also require at least 50 ms above the mean or the forecast.
 
 The dashboard derives alerts from the current rules each time it reads the series. Changing a threshold therefore changes the markers of past checks too. The logs below record the rules that were active when each check ran.
 
@@ -217,6 +244,8 @@ This example comes from a test fixture, with values rounded here. The target is 
 ### The chart
 
 The chart is drawn with [Recharts](https://recharts.github.io/en-US/api/Area/) and loads separately, so the history does not wait for it.
+
+**Why Recharts.** Its range `Area` draws the prediction band directly, and it provides responsive sizing, axes and tooltips as React components. A hand-drawn SVG chart would add less code to the bundle, but would need its own scales, tooltips and resizing, each built and tested. Only the plot is in the separate chunk: the alert list and the data table are not, so they work even if the plot is slow or fails to load.
 
 - It shows the measured latency, the rolling mean, the forecast made before each check, the estimated prediction band as a shaded area, and the forecast for the next check with its band.
 - Slow alerts and fast checks have their own markers. Failed checks are in a strip under the chart, aligned to the same time axis, with the outcome, HTTP status and elapsed time in their tooltip.
