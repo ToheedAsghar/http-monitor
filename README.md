@@ -2,9 +2,9 @@
 
 Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://httpbin.org/anything` every five minutes with a fresh randomized JSON payload and saves each result. A React dashboard shows the results as they are saved, lets reviewers inspect the request and response, and recovers rows missed while the browser was disconnected.
 
-**Current status:** The scheduled monitor, SQLite storage, REST API, live socket and dashboard are implemented and run locally. The app is **not deployed yet**: there is no live URL and no deploy job.
+**Live demo:** <https://http-monitor.toheed-asghar.workers.dev> · **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Schema:** [SQL migration](src/worker/storage/migrations.ts)
 
-**Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Live demo:** not available yet.
+**Current status:** The monitor and dashboard are deployed on Cloudflare Workers. The first deployment was made manually with Wrangler. Automated deployment from GitHub Actions is **pending**: the workflow has a deploy job, but it has not yet succeeded on `main`. See [Deployment](#deployment) and [what has been verified](#production-verification).
 
 ## Run locally
 
@@ -33,14 +33,15 @@ Local history is kept in `.wrangler/`. Delete that directory to start empty.
 
 The nonsecret defaults are in [`wrangler.jsonc`](wrangler.jsonc). To override them locally, copy [`.dev.vars.example`](.dev.vars.example) to `.dev.vars` if you haven’t created it already. Keep local overrides and credentials out of Git.
 
-| Variable               | Default or source                                | Purpose                                                    |
-| ---------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| `TARGET_URL`           | `https://httpbin.org/anything`                   | Public target of the scheduled JSON POST, see below        |
-| `TIMEOUT_MS`           | `5000`                                           | Timeout for the request and body read                      |
-| `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB; at most 1 MiB   |
-| `CLOUDFLARE_API_TOKEN` | GitHub Actions secret for the planned deploy job | Authorizes deployment to the designated Cloudflare account |
+| Variable                | Default or source              | Purpose                                                  |
+| ----------------------- | ------------------------------ | -------------------------------------------------------- |
+| `TARGET_URL`            | `https://httpbin.org/anything` | Public target of the scheduled JSON POST, see below      |
+| `TIMEOUT_MS`            | `5000`                         | Timeout for the request and body read                    |
+| `BODY_CAP_BYTES`        | `65536`                        | Maximum stored response body size, 64 KiB; at most 1 MiB |
+| `CLOUDFLARE_API_TOKEN`  | GitHub Actions secret          | Authorizes the deploy job to deploy the Worker           |
+| `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secret          | Selects the Cloudflare account the deploy job deploys to |
 
-The Worker does not read `CLOUDFLARE_API_TOKEN`, and nothing uses it until a deploy job exists.
+The Worker does not read the two `CLOUDFLARE_` values, and local development does not need them.
 
 **The target must be public.** Its URL is shown in the history, and so is the response, which an echoing service such as httpbin fills with details of the request. Point `TARGET_URL` only at a public endpoint, with no secret anywhere in the URL, the path included. It must be an `http` or `https` URL: one with credentials, a query string or a fragment is refused, and the check does not run. The checker sends no credentials of its own.
 
@@ -183,11 +184,11 @@ The **monitoring service** is the core component selected for comprehensive test
 
 `npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold.
 
-The GitHub Actions [quality job](.github/workflows/ci.yml) runs on pull requests and on pushes to `main`. It installs the locked dependencies, lints, checks formatting, generates Worker types, typechecks, tests with coverage and builds. The coverage table goes to the job summary and the HTML report is uploaded as an artifact. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
+The GitHub Actions [quality job](.github/workflows/ci.yml) runs on pull requests and on pushes to `main`. It installs the locked dependencies, lints, checks formatting, generates Worker types, typechecks, tests with coverage, builds and validates the bundle with `wrangler deploy --dry-run`. The coverage table goes to the job summary and the HTML report is uploaded as an artifact. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
 
 ## Manual verification
 
-Run these against a local server.
+Run these against a local server. What has been checked on the live URL is listed under [production verification](#production-verification).
 
 1. **Live updates.** With the dashboard open and showing “Live updates connected.”, invoke the scheduled handler. The row appears without a refresh and is still there after a reload.
 2. **Details.** Tab to a row’s **Details** button, press Enter, and Tab into the request and response.
@@ -197,26 +198,51 @@ Run these against a local server.
 
 ## Deployment
 
-**Not done yet.** Nothing has been deployed, there is no live URL, and CI has no deploy job.
+The app runs on **Cloudflare Workers on the free tier** at <https://http-monitor.toheed-asghar.workers.dev>. Wrangler uses the built Vite artifacts, and the committed configuration declares the `*/5 * * * *` Cron trigger (UTC), the Durable Object binding and observability.
 
-The target is **Cloudflare Workers on the free tier**. Wrangler uses the built Vite artifacts, and the committed configuration declares the `*/5 * * * *` Cron trigger (UTC), the Durable Object binding and observability. A manual deployment to the designated account is:
+The Cloudflare Vite plugin is pinned to 1.x for this `wrangler.jsonc` workflow. The SQLite Durable Object uses an `exports` declaration, which is required on every deploy after the first and does not support `wrangler versions upload` or gradual deployments. Application SQL migrations manage the tables inside the object. [Cloudflare Vite deployment guide](https://developers.cloudflare.com/workers/vite-plugin/get-started/) · [Durable Object lifecycle constraints](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/#constraints-and-limitations)
+
+### Manual deployment
+
+The first deployment was made manually with Wrangler. To deploy manually, run this from a clean checkout of the commit to release:
 
 ```sh
+npm ci
 npx wrangler login
 npm run build
 npx wrangler deploy
 ```
 
-The Cloudflare Vite plugin is pinned to 1.x for this `wrangler.jsonc` workflow. The SQLite Durable Object uses an `exports` declaration, which is required on every deploy after the first and does not support `wrangler versions upload` or gradual deployments. Application SQL migrations manage the tables inside the object. [Cloudflare Vite deployment guide](https://developers.cloudflare.com/workers/vite-plugin/get-started/) · [Durable Object lifecycle constraints](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/#constraints-and-limitations)
+### GitHub Actions deployment
 
-The planned deploy job will run only on a passing push to `main`, with `CLOUDFLARE_API_TOKEN` provided to [`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action).
+The `deploy` job in [the workflow](.github/workflows/ci.yml) runs only for a push to `main`, after the quality job passes. It has not yet succeeded on `main`.
 
-### Still to verify after deployment
+- It deploys the build output that the quality job tested and uploaded, with the Wrangler version pinned in the lockfile. It does not build again.
+- It needs two repository secrets, added under **Settings > Secrets and variables > Actions**: `CLOUDFLARE_API_TOKEN`, an API token allowed to deploy Workers (Cloudflare’s “Edit Cloudflare Workers” template), and `CLOUDFLARE_ACCOUNT_ID`.
+- If either secret is missing, the job fails and names it. Nothing is deployed. After adding the secrets, use **Re-run failed jobs**. The build output is kept for 30 days.
+- Just before deploying, it checks that its commit is still the head of `main`. A superseded commit is skipped with a notice and the job succeeds. If the head cannot be read, the job fails without deploying.
+- One production deploy runs at a time, and a running one is not canceled. GitHub keeps only one pending deploy per concurrency group, so with several overlapping runs the deploy for the head of `main` can be canceled; to recover, use **Re-run** on that run’s deploy job.
 
-1. A real Cron invocation appears in the Worker’s observability logs and saves a check while the dashboard is closed.
-2. An open dashboard on the deployed URL shows the next check without a refresh, and keeps it after a reload.
-3. Disconnecting across at least one scheduled run and reconnecting shows each row once.
-4. The repository is public or both reviewers, Zaryab Ahmad and Usama Riasat, have access, and the verified live URL is added above.
+To undo a release, revert the commit on `main`, so the reverted code is tested and deployed in the same way. Saved checks stay in the Durable Object, and SQL migrations are not reversed.
+
+### Production verification
+
+**First Cron check** (verified by the project owner after the manual deployment): the first real scheduled check got HTTP 200 from httpbin in 335 ms, arrived over the secure WebSocket, and was available through the history and detail APIs.
+
+**Read-only checks on 2026-12-11, 08:57 to 09:00 UTC**, made with a script, not a browser:
+
+- `GET /` returned the dashboard HTML, and its script and stylesheet loaded. Their file names matched a local build of `main` at `cb97881`.
+- `GET /api/v1/checks` returned three rows, all HTTP 200 successes at 08:45, 08:50 and 08:55, with `nextCursor` `null`. The oldest had a duration of 335 ms.
+- `GET /api/v1/checks/3` returned the request JSON and response body.
+- An unknown check ID and an unknown API route returned `404`, a `from` filter returned `400`, and `/api/v1/live` without an upgrade returned `426`.
+- A WebSocket client connected to `wss://http-monitor.toheed-asghar.workers.dev/api/v1/live` and had `ping` answered with `pong`. At 09:00:24 UTC it received `check.created` for the next scheduled run (ID 4, HTTP 200, 104 ms). The detail and list routes then returned that check.
+
+**Still pending.** None of these has been performed on the live URL:
+
+1. Loading the dashboard in a browser, and confirming that a scheduled check appears without a refresh and is still there after one.
+2. Disconnecting a browser across at least one scheduled run, reconnecting, and seeing each row once.
+3. Finding a scheduled invocation in the Worker’s observability logs.
+4. A successful automated deployment from `main`.
 
 ## Assumptions and trade-offs
 
@@ -230,7 +256,7 @@ The planned deploy job will run only on a passing push to `main`, with `CLOUDFLA
 
 ## Future improvements
 
-- **Deployment:** Deploy to Cloudflare and add the CI deploy job.
+- **Operations:** Alert on missed or failing scheduled runs, and check the live URL after each automated deploy.
 - **Optional assessment enhancement:** Consider rolling latency statistics, anomaly markers, a simple forecast and alerts once the core is verified. V1 includes no optional enhancement.
 - **Time-range browsing:** Add date filters whose reads stay bounded, and use them in the dashboard.
 - **Retention:** Measure payload sizes and storage growth before setting a retention window or archiving older bodies.

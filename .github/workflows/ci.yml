@@ -59,6 +59,103 @@ jobs:
         with:
           name: coverage-report
           path: coverage/
+          # A re-run of all jobs uploads the same name again.
+          overwrite: true
 
       - name: Build
         run: npm run build
+
+      - name: Validate the Worker bundle
+        run: npx wrangler deploy --dry-run
+
+      # The deploy job ships exactly these files. .wrangler/deploy/config.json points
+      # Wrangler at the built config, and both it and dist/client/.assetsignore are hidden.
+      - name: Upload build output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-build
+          path: |
+            dist/
+            .wrangler/deploy/config.json
+            !dist/**/.dev.vars*
+            !dist/**/.env*
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          # Long enough to re-run a failed deploy, for example after adding secrets.
+          retention-days: 30
+
+  deploy:
+    needs: quality
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check deployment secrets
+        env:
+          HAS_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          missing=()
+          [ "$HAS_API_TOKEN" = true ] || missing+=(CLOUDFLARE_API_TOKEN)
+          [ "$HAS_ACCOUNT_ID" = true ] || missing+=(CLOUDFLARE_ACCOUNT_ID)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing deployment secrets::Add ${missing[*]} in repository Settings > Secrets and variables > Actions, then re-run this job."
+            exit 1
+          fi
+
+      # package.json, the lockfile and .nvmrc, for the pinned Wrangler. Nothing is built here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # No package scripts run on the runner that later receives the Cloudflare token.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-build
+          path: .
+
+      # Without the redirect file Wrangler would build from source instead.
+      - name: Check build output
+        run: |
+          for file in .wrangler/deploy/config.json dist/http_monitor/wrangler.json \
+            dist/http_monitor/index.js dist/client/index.html dist/client/.assetsignore; do
+            if [ ! -f "$file" ]; then
+              echo "::error title=Incomplete build output::$file is missing."
+              exit 1
+            fi
+          done
+
+      # The head check shares a step with the deploy to keep the gap between them small.
+      - name: Deploy if this commit is still the head of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) || main_sha=''
+          if [[ ! "$main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Deploy stopped::Could not read the head of main."
+            exit 1
+          fi
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "::notice title=Deploy skipped::$GITHUB_SHA is superseded by $main_sha, the head of main."
+            echo "Deploy skipped: \`$GITHUB_SHA\` is superseded by \`$main_sha\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          env -u GH_TOKEN npx --no wrangler deploy
