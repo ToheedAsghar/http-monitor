@@ -6,6 +6,10 @@ export type MonitorConfig = {
 
 // setTimeout fires immediately for longer delays.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
+// A SQLite row in a Durable Object has a size limit, and an oversized insert
+// would lose the attempt. 1 MiB leaves ample headroom for the other columns.
+// https://developers.cloudflare.com/durable-objects/platform/limits/
+const MAX_BODY_CAP_BYTES = 1024 * 1024
 
 export function parseMonitorConfig(env: {
   TARGET_URL?: string
@@ -19,7 +23,11 @@ export function parseMonitorConfig(env: {
       env.TIMEOUT_MS,
       MAX_TIMER_DELAY_MS,
     ),
-    bodyCapBytes: parsePositiveInteger('BODY_CAP_BYTES', env.BODY_CAP_BYTES),
+    bodyCapBytes: parsePositiveInteger(
+      'BODY_CAP_BYTES',
+      env.BODY_CAP_BYTES,
+      MAX_BODY_CAP_BYTES,
+    ),
   }
 }
 
@@ -39,11 +47,7 @@ function parseTargetUrl(value = ''): string {
   return value
 }
 
-function parsePositiveInteger(
-  name: string,
-  value = '',
-  max = Number.MAX_SAFE_INTEGER,
-): number {
+function parsePositiveInteger(name: string, value = '', max: number): number {
   const parsed = Number(value)
   if (!/^[1-9]\d*$/.test(value) || parsed > max) {
     throw new Error(`${name} must be a positive integer no greater than ${max}`)

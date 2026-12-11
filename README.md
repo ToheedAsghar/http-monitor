@@ -2,7 +2,7 @@
 
 Techmanion full-stack take-home assessment. The goal is a dashboard that checks `https://httpbin.org/anything` every five minutes, sends fresh randomized JSON with each request, and shows saved results live. Reviewers can inspect past responses and recover missed rows after a browser disconnect.
 
-**Current status:** The React shell, Cloudflare Worker configuration, and local scheduled-handler scaffold are in place in bootstrap commit `d82d419`. The scaffold logs each invocation. Outbound requests, saved history, live updates, and the automated test and deployment workflow are pending.
+**Current status:** The React shell and Cloudflare Worker configuration are in place. Scheduled invocations check the target and save each result to SQLite. The history API, history view, live updates, and the automated CI and deployment workflow are pending.
 
 **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Live demo:** Cloudflare Workers free tier, deployment pending.
 
@@ -25,7 +25,7 @@ Open the URL printed by Vite, typically `http://localhost:5173`. The current das
 curl 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'
 ```
 
-The current scaffold writes a `check.scheduled` entry to the dev server log. This verifies local scheduler wiring. The deployed Cron configuration uses `*/5 * * * *` in UTC. [Cloudflare scheduled-handler guide](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
+Each invocation sends one check, saves it to the local Durable Object, and writes a `check.saved` entry with the saved ID to the dev server log. HTTP errors, timeouts, and network errors are check outcomes, so they are saved and logged the same way. `check.failed` appears only when the configuration is invalid or the result cannot be saved. The deployed Cron configuration uses `*/5 * * * *` in UTC. [Cloudflare scheduled-handler guide](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/)
 
 ### Environment variables
 
@@ -35,7 +35,7 @@ The nonsecret defaults are in [`wrangler.jsonc`](wrangler.jsonc). To override th
 | ---------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
 | `TARGET_URL`           | `https://httpbin.org/anything`                   | Target for the scheduled JSON POST                         |
 | `TIMEOUT_MS`           | `5000`                                           | Timeout for the request and body read                      |
-| `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB                  |
+| `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB; at most 1 MiB   |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions secret for the planned deploy job | Authorizes deployment to the designated Cloudflare account |
 
 ### Commands
@@ -61,7 +61,7 @@ flowchart LR
     DO -->|"check.created after save"| UI
 ```
 
-The scheduled Worker will own the outbound check. One Durable Object will own storage and live connections. It will broadcast each result after it is committed to SQLite. The React dashboard will show check time, outcome or HTTP status, and duration in a responsive table. A keyboard-accessible detail control will reveal the request JSON, response body, or error. Loading, empty, error, and reconnecting states will distinguish the common dashboard conditions.
+The scheduled Worker owns the outbound check. One Durable Object owns storage and will own live connections. It will broadcast each result after it is committed to SQLite. The React dashboard will show check time, outcome or HTTP status, and duration in a responsive table. A keyboard-accessible detail control will reveal the request JSON, response body, or error. Loading, empty, error, and reconnecting states will distinguish the common dashboard conditions.
 
 | Choice                                         | Reason                                                                                                                                                                                                                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -84,10 +84,10 @@ Summaries carry an ID, opaque cursor, target URL, check time, status, duration, 
 
 ## Database schema
 
-Migration 1 will store one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index serves time-range queries. The deployed Durable Object will apply pending migrations and record their versions in `_sql_schema_migrations`.
+Migration 1 stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index serves time-range queries. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`. The migration is in [`migrations.ts`](src/worker/storage/migrations.ts).
 
 <details>
-<summary>Planned SQLite schema</summary>
+<summary>SQLite schema</summary>
 
 ```sql
 CREATE TABLE checks (
@@ -122,7 +122,7 @@ CREATE INDEX checks_checked_at_idx ON checks (checked_at_ms);
 
 ## Testing and CI
 
-The **monitoring service** is the core component selected for comprehensive testing. It decides how to classify and record each request, so a bug there directly affects the accuracy of the dashboard. The planned automated checks use local fixtures and a controlled clock and abort signal to exercise HTTP behavior independently of the public upstream service.
+The **monitoring service** is the core component selected for comprehensive testing. It decides how to classify and record each request, so a bug there directly affects the accuracy of the dashboard. The automated tests use local fixtures and a controlled clock and abort signal to exercise HTTP behavior independently of the public upstream service.
 
 | Layer                              | Planned verification                                                                                                                                                                      |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -131,7 +131,9 @@ The **monitoring service** is the core component selected for comprehensive test
 | **React**                          | Test row rendering, loading, and error states with React Testing Library. Test reducer ordering and deduplication with overlapping history and live events.                               |
 | **Browser smoke test**             | Trigger a local check, confirm it appears live, refresh to verify history, then disconnect and reconnect to verify recovery. Repeat against the deployment using a real scheduled check.  |
 
-The planned GitHub Actions quality job runs on pull requests and pushes to `main`. It installs locked dependencies, runs ESLint and Prettier, generates Worker types, typechecks, runs both Vitest projects, and builds the app. Worker tests will run in local `workerd` via `@cloudflare/vitest-plugin`, and React tests in `jsdom`. Istanbul will generate one report, with a 90% line and branch coverage gate for the monitoring component. Reviewers will find the summary on the workflow run and the HTML report in its artifacts. These test scripts and CI jobs are pending. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
+`npm run test -- --coverage` runs the Worker tests in local `workerd` via `@cloudflare/vitest-plugin`. Istanbul reports coverage, with a 90% line and branch gate on the monitoring component. These cover the checker, configuration, schema, and scheduled handler. Tests for history routes, live updates, recovery, and React are pending.
+
+The planned GitHub Actions quality job runs on pull requests and pushes to `main`. It installs locked dependencies, runs ESLint and Prettier, generates Worker types, typechecks, runs both Vitest projects, and builds the app. React tests will run in `jsdom` and share the Istanbul report. Reviewers will find the summary on the workflow run and the HTML report in its artifacts. The CI jobs are pending. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
 
 ## Deployment
 

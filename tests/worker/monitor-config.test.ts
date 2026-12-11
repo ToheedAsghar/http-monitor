@@ -69,6 +69,17 @@ describe('parseMonitorConfig', () => {
     ).toBe(2147483647)
   })
 
+  it('rejects a body cap too large to store in one row', () => {
+    expect(
+      parseMonitorConfig({ ...valid, BODY_CAP_BYTES: '1048576' }).bodyCapBytes,
+    ).toBe(1048576)
+    expect(() =>
+      parseMonitorConfig({ ...valid, BODY_CAP_BYTES: '1048577' }),
+    ).toThrow(
+      'BODY_CAP_BYTES must be a positive integer no greater than 1048576',
+    )
+  })
+
   it('does not echo the rejected value', () => {
     expect(() =>
       parseMonitorConfig({

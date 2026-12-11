@@ -585,3 +585,67 @@ describe('runCheck stored text', () => {
     })
   })
 })
+
+describe('runCheck content type', () => {
+  it('stores at most 256 characters of it', async () => {
+    const result = await run(
+      replying('ok', { headers: { 'content-type': 'a'.repeat(1000) } }),
+    )
+
+    expect(result.responseContentType).toBe('a'.repeat(256))
+  })
+})
+
+describe('runCheck error names', () => {
+  const failing = (error: unknown) =>
+    stubFetch(async () => {
+      throw error
+    })
+
+  async function reported(fetch: ReturnType<typeof stubFetch>) {
+    const onError = vi.fn()
+    const result = await runCheck(config, { fetch, onError })
+    return { result, names: onError.mock.calls.flat() }
+  }
+
+  it('reports the name of a fetch failure without its message', async () => {
+    const { result, names } = await reported(
+      failing(new TypeError('token=hunter2')),
+    )
+
+    expect(names).toEqual(['TypeError'])
+    expect(JSON.stringify(result)).not.toContain('TypeError')
+  })
+
+  it('reports the name of a body read failure', async () => {
+    const broken = new ReadableStream({
+      start: (controller) => controller.error(new RangeError('token=hunter2')),
+    })
+
+    const { names } = await reported(replying(broken))
+
+    expect(names).toEqual(['RangeError'])
+  })
+
+  it.each([
+    ['a name that is not a plain identifier', { name: 'token=hunter2' }],
+    ['a thrown string', 'token=hunter2'],
+  ])('reports Unknown for %s', async (_, thrown) => {
+    const { names } = await reported(failing(thrown))
+
+    expect(names).toEqual(['Unknown'])
+  })
+
+  it('reports nothing for a timeout', async () => {
+    const onError = vi.fn()
+    const pending = runCheck(config, {
+      fetch: stubFetch(() => new Promise<Response>(() => {})),
+      onError,
+    })
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await pending
+
+    expect(onError).not.toHaveBeenCalled()
+  })
+})

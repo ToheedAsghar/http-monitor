@@ -1,4 +1,8 @@
 import { Hono } from 'hono'
+import { runCheck, safeName, type CheckResult } from './monitor/check'
+import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
+import { getMonitor } from './storage/monitor-object'
+import type { SavedCheck } from './storage/queries'
 
 export { MonitorObject } from './storage/monitor-object'
 
@@ -8,16 +12,69 @@ app.notFound((c) =>
   c.json({ error: { code: 'not_found', message: 'Route not found' } }, 404),
 )
 
+// Credentials and query strings may hold secrets, so logs carry neither.
+function loggableUrl(value: string): string | null {
+  if (!URL.canParse(value)) return null
+  const { protocol, origin, pathname } = new URL(value)
+  return protocol === 'http:' || protocol === 'https:'
+    ? origin + pathname
+    : null
+}
+
+// Errors are rethrown so the invocation is reported as failed.
+async function runScheduledCheck(env: Env): Promise<void> {
+  const targetUrl = loggableUrl(env.TARGET_URL)
+
+  let config: MonitorConfig
+  try {
+    config = parseMonitorConfig(env)
+  } catch (error) {
+    console.error({
+      event: 'check.failed',
+      errorCategory: 'config',
+      targetUrl,
+      // Names the invalid variable and never its value.
+      message: (error as Error).message,
+    })
+    throw error
+  }
+
+  let fetchErrorName: string | undefined
+  const result: CheckResult = await runCheck(config, {
+    onError: (name) => (fetchErrorName = name),
+  })
+  const { outcome, statusCode, durationMs } = result
+
+  let saved: SavedCheck
+  try {
+    saved = await getMonitor(env).saveCheck(result)
+  } catch (error) {
+    console.error({
+      event: 'check.failed',
+      errorCategory: 'storage',
+      targetUrl,
+      outcome,
+      statusCode,
+      fetchErrorName,
+      errorName: safeName(error),
+    })
+    throw error
+  }
+
+  console.log({
+    event: 'check.saved',
+    checkId: saved.id,
+    targetUrl,
+    outcome,
+    statusCode,
+    durationMs,
+    fetchErrorName,
+  })
+}
+
 export default {
   fetch: app.fetch,
-  // Scaffold only: the outbound check and persistence are not implemented yet.
-  scheduled(controller, env) {
-    console.log({
-      event: 'check.scheduled',
-      cron: controller.cron,
-      targetUrl: env.TARGET_URL,
-      timeoutMs: env.TIMEOUT_MS,
-      bodyCapBytes: env.BODY_CAP_BYTES,
-    })
+  scheduled(_controller, env) {
+    return runScheduledCheck(env)
   },
 } satisfies ExportedHandler<Env>
