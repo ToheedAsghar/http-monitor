@@ -37,6 +37,7 @@ export function series(
     snapshotAt: SNAPSHOT_AT,
     viewStart: new Date(SNAPSHOT_MS - 24 * 60 * 60_000).toISOString(),
     targetUrl: 'https://example.test/anything',
+    demo: false,
     partialHistory: false,
     points,
     nextForecast: {
