@@ -146,7 +146,7 @@ Response bodies are useful for diagnosing recent failures, but they account for 
 - Cleanup follows the save in the scheduled handler, and runs even if the check or the save failed. It works once per UTC day. One invocation deletes at most 500 records and visits at most 500 more for body removal. While a backlog remains, each later invocation continues. Because the pass is daily, data can outlive its window by about a day.
 - It logs `retention.applied` with counts when it removes something, and `retention.failed` if it fails. A failure does not affect saving or live updates.
 
-The cleanup code is in [`src/worker/storage/retention.ts`](src/worker/storage/retention.ts). It writes one row per statement, and the schema has no index of the remaining bodies. In local `workerd`, a single statement that changed many large rows, or an index built over a few megabytes of existing rows, failed with `SQLITE_CANTOPEN`. Instead, cleanup remembers how far along the time index it has removed bodies, so it does not read those rows again.
+The cleanup code is in [`src/worker/storage/retention.ts`](src/worker/storage/retention.ts). To remove bodies, it walks the existing `checked_at_ms` index from a stored `(checked_at_ms, id)` position. This keeps the rows read per invocation bounded, without a second index and without revisiting expired rows. It assumes that checks are saved with their current time, so that none appears behind the position.
 
 ## Database schema
 

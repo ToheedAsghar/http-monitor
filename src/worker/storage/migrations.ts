@@ -35,8 +35,6 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     // Only adds a column, so that a reverted release can still read and insert.
-    // Do not build an index over existing rows here: once the table is a few
-    // megabytes `workerd` fails it with `SQLITE_CANTOPEN`.
     version: 2,
     sql: `
       ALTER TABLE checks ADD COLUMN response_body_expired INTEGER NOT NULL

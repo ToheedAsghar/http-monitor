@@ -11,16 +11,17 @@ export const RETENTION_BATCH_SIZE = 500
 // The UTC day whose cleanup left nothing behind.
 const COMPLETED_DAY_KEY = 'retention.completedDay'
 // The last row whose body has been dealt with, in the order of the time index.
-// New checks are saved far ahead of it, so nothing appears behind it.
+// This assumes that no row is later saved with a time at or before it, which
+// holds while checks are saved with their current time: the position is always
+// more than the body retention period in the past.
 const BODY_POSITION_KEY = 'retention.bodyPosition'
 
 type Position = { checkedAtMs: number; id: number }
 
 export type RetentionResult = { deleted: number; cleared: number }
 
-// Rows are written one at a time. A statement that changes many large rows
-// makes SQLite open a temporary file, which `workerd` refuses with
-// `SQLITE_CANTOPEN`.
+// Rows are written one at a time, which is simple and costs little at this
+// batch size.
 function deleteExpiredRecords(sql: SqlStorage, cutoffMs: number): number {
   const rows = sql
     .exec<{ id: number }>(
@@ -34,9 +35,8 @@ function deleteExpiredRecords(sql: SqlStorage, cutoffMs: number): number {
   return rows.length
 }
 
-// Starting from the stored position keeps already expired rows from being read
-// again. An index of the remaining bodies would do that too, but building one
-// over existing rows needs a temporary file as well.
+// Walking the time index from the stored position keeps the rows read bounded,
+// without a second index and without revisiting expired rows.
 function clearExpiredBodies(
   { sql, kv }: DurableObjectStorage,
   cutoffMs: number,

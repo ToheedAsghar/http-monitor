@@ -163,13 +163,13 @@ describe('applyRetention', () => {
     })
   })
 
-  // `workerd` cannot open the temporary file that one statement over many large
-  // rows would need. Bodies this size sit in the table pages or beside them.
+  // Bodies of these sizes are stored differently: within the table pages, or
+  // mostly on overflow pages.
   it.each([2000, 65_536])(
     'cleans up a full batch of %i byte bodies',
     async (bytes) => {
       const body = 'a'.repeat(bytes)
-      // Saved a few at a time, as one transaction cannot hold them all.
+      // Saved over several transactions, with the Worker's own insert.
       for (let from = 0; from < RETENTION_BATCH_SIZE; from += 10) {
         await inMonitor((storage) => {
           for (let i = from; i < from + 10; i++) {
