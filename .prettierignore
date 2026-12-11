@@ -1,7 +1,6 @@
 # Agent instructions are maintained by hand
 .claude
 AGENTS.md
-CLAUDE.md
 
 # Generated
 package-lock.json
