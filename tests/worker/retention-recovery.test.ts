@@ -108,6 +108,28 @@ describe('body expiry position', () => {
   })
 })
 
+describe('a delete-only backlog', () => {
+  it('stays open for the day while records remain to be deleted', async () => {
+    const extra = 3
+    await save(
+      ...Array<number>(RETENTION_BATCH_SIZE + extra).fill(NOW - 80 * DAY),
+    )
+    const apply = (nowMs: number) => getMonitor(env).applyRetention(nowMs)
+    // The bodies expire first, which takes the position past every row.
+    await apply(NOW)
+    await apply(NOW)
+
+    const later = NOW + 11 * DAY
+    expect(await apply(later)).toEqual({
+      deleted: RETENTION_BATCH_SIZE,
+      cleared: 0,
+    })
+    expect(await apply(later)).toEqual({ deleted: extra, cleared: 0 })
+    expect(await apply(later)).toBeNull()
+    expect(await ids('')).toEqual([])
+  })
+})
+
 describe('cursors from deleted checks', () => {
   it('pages both ways and never reuses a deleted ID', async () => {
     await save(NOW - 91 * DAY, NOW - 91 * DAY + 1, NOW - DAY)
