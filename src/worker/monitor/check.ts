@@ -1,7 +1,7 @@
+import type { CheckOutcome } from '../../shared/checks'
 import type { MonitorConfig } from './config'
 
-export type CheckOutcome =
-  'success' | 'http_error' | 'timeout' | 'network_error' | 'response_read_error'
+export type { CheckOutcome }
 
 // One row of the spec's `checks` table, without its ID.
 export type CheckResult = {

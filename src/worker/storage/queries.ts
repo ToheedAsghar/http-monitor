@@ -1,4 +1,7 @@
+import type { CheckDetail, CheckList, CheckSummary } from '../../shared/checks'
 import type { CheckResult } from '../monitor/check'
+import { publicUrl } from '../public-url'
+import { encodeCursor } from './cursor'
 
 export type SavedCheck = CheckResult & { id: number }
 
@@ -25,4 +28,101 @@ export function insertCheck(sql: SqlStorage, result: CheckResult): SavedCheck {
     )
     .one()
   return { id, ...result }
+}
+
+export type ListChecksParams = {
+  limit: number
+  // At most one of these is set. They hold saved IDs, exclusive.
+  beforeId?: number
+  afterId?: number
+}
+
+type SummaryRow = {
+  id: number
+  target_url: string
+  checked_at_ms: number
+  status_code: number | null
+  duration_ms: number
+  outcome: CheckSummary['outcome']
+}
+
+const SUMMARY_COLUMNS =
+  'id, target_url, checked_at_ms, status_code, duration_ms, outcome'
+
+function toSummary(row: SummaryRow): CheckSummary {
+  return {
+    id: String(row.id),
+    cursor: encodeCursor(row.id),
+    // Redacted on the way out, which also covers rows saved before the
+    // configuration refused such URLs.
+    targetUrl: publicUrl(row.target_url) ?? '',
+    checkedAt: new Date(row.checked_at_ms).toISOString(),
+    statusCode: row.status_code,
+    durationMs: row.duration_ms,
+    outcome: row.outcome,
+  }
+}
+
+export function listChecks(
+  sql: SqlStorage,
+  { limit, beforeId, afterId }: ListChecksParams,
+): CheckList {
+  // Only these fixed fragments enter the SQL text. Values are bound. Both walk
+  // the primary key, so a page reads no more
+  // rows than its limit and the one that shows whether more exist.
+  const [where, values] =
+    afterId !== undefined
+      ? ['WHERE id > ?', [afterId]]
+      : beforeId !== undefined
+        ? ['WHERE id < ?', [beforeId]]
+        : ['', []]
+  const direction = afterId === undefined ? 'DESC' : 'ASC'
+
+  // One extra row shows whether another page exists.
+  const rows = sql
+    .exec<SummaryRow>(
+      `SELECT ${SUMMARY_COLUMNS} FROM checks ${where}
+       ORDER BY id ${direction} LIMIT ?`,
+      ...values,
+      limit + 1,
+    )
+    .toArray()
+  const items = rows.slice(0, limit).map(toSummary)
+
+  return {
+    items,
+    nextCursor: rows.length > limit ? items[items.length - 1].cursor : null,
+  }
+}
+
+type DetailRow = SummaryRow & {
+  request_json: string
+  response_body: string | null
+  response_content_type: string | null
+  response_size_bytes: number | null
+  response_truncated: number
+  error_message: string | null
+}
+
+export function getCheck(sql: SqlStorage, id: number): CheckDetail | null {
+  const [row] = sql
+    .exec<DetailRow>(
+      `SELECT ${SUMMARY_COLUMNS}, request_json, response_body,
+          response_content_type, response_size_bytes, response_truncated,
+          error_message
+       FROM checks WHERE id = ?`,
+      id,
+    )
+    .toArray()
+  if (!row) return null
+
+  return {
+    ...toSummary(row),
+    requestJson: row.request_json,
+    responseBody: row.response_body,
+    responseContentType: row.response_content_type,
+    responseSizeBytes: row.response_size_bytes,
+    responseTruncated: row.response_truncated === 1,
+    errorMessage: row.error_message,
+  }
 }

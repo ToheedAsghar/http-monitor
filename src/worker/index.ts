@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
+import { publicUrl } from './public-url'
+import { apiError, checks } from './routes/checks'
 import { getMonitor } from './storage/monitor-object'
 import type { SavedCheck } from './storage/queries'
 
@@ -8,22 +10,23 @@ export { MonitorObject } from './storage/monitor-object'
 
 const app = new Hono<{ Bindings: Env }>()
 
-app.notFound((c) =>
-  c.json({ error: { code: 'not_found', message: 'Route not found' } }, 404),
-)
+app.route('/api/v1/checks', checks)
 
-// Credentials and query strings may hold secrets, so logs carry neither.
-function loggableUrl(value: string): string | null {
-  if (!URL.canParse(value)) return null
-  const { protocol, origin, pathname } = new URL(value)
-  return protocol === 'http:' || protocol === 'https:'
-    ? origin + pathname
-    : null
-}
+app.notFound((c) => c.json(apiError('not_found', 'Route not found'), 404))
+
+// The response and the log leave out the message, which may quote stored data.
+app.onError((error, c) => {
+  console.error({
+    event: 'api.failed',
+    path: c.req.path,
+    errorName: error.name,
+  })
+  return c.json(apiError('internal_error', 'Something went wrong'), 500)
+})
 
 // Errors are rethrown so the invocation is reported as failed.
 async function runScheduledCheck(env: Env): Promise<void> {
-  const targetUrl = loggableUrl(env.TARGET_URL)
+  const targetUrl = publicUrl(env.TARGET_URL)
 
   let config: MonitorConfig
   try {
