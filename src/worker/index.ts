@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { alertReadRange, latencyAlertEvent } from './analytics/latency-alerts'
 import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
 import { publicUrl } from './public-url'
@@ -77,6 +78,35 @@ async function runScheduledCheck(env: Env): Promise<void> {
     durationMs,
     fetchErrorName,
   })
+
+  // After the save, which has already broadcast the check.
+  await logLatencyAlert(env, saved, targetUrl)
+}
+
+// Logs `latency.alert` (see `LatencyAlertEvent`) when the saved check fails or
+// is slow by the rules of `GET /api/v1/latency`, and nothing otherwise. Never
+// throws, so that it cannot change how the check is reported. The failure log
+// leaves out the message, which may quote stored data.
+async function logLatencyAlert(
+  env: Env,
+  saved: SavedCheck,
+  targetUrl: string | null,
+): Promise<void> {
+  try {
+    const read = await getMonitor(env).listLatencyRows({
+      // Saved checks hold the configured value unchanged.
+      targetUrl: saved.targetUrl,
+      ...alertReadRange(saved.checkedAtMs),
+    })
+    const alert = latencyAlertEvent(saved.id, read, targetUrl)
+    if (alert) console.warn(alert)
+  } catch (error) {
+    console.error({
+      event: 'latency.alert_failed',
+      checkId: saved.id,
+      errorName: safeName(error),
+    })
+  }
 }
 
 // Never throws, so that it cannot change how the check is reported.

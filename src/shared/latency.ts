@@ -83,6 +83,10 @@ export type LatencySeries = {
   // The configured target without credentials, query string or fragment.
   // Checks saved for any other target are left out.
   targetUrl: string
+  // True only for `?demo=spike`: a fixed synthetic series, not saved checks,
+  // whose `targetUrl` is the reserved `https://demo.invalid/latency-spike`.
+  // False for the configured target.
+  demo: boolean
   // True when the analysis near the start of the view may be missing earlier
   // checks: either the read reached its row cap and dropped the oldest checks
   // of the lookback, or the target's saved history does not reach back to the
