@@ -1,6 +1,6 @@
 // The SVG part of the latency chart. Recharts is most of the bundle, so this
 // module is loaded lazily; LatencyChart.tsx carries the same data as text.
-import type { ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Area,
   CartesianGrid,
@@ -14,6 +14,7 @@ import {
   type DotItemDotProps,
   type TooltipContentProps,
 } from 'recharts'
+import type { LatencyPoint } from '../shared/latency'
 import type { ChartModel, ChartRow, FailureMark } from './latency-chart-data'
 import {
   alertReasons,
@@ -26,6 +27,8 @@ import {
 
 // Both charts share these, so that their time axes line up.
 const MARGIN = { top: 12, right: 16, bottom: 0, left: 0 }
+// Room below the plot for the lowest tick label.
+const LATENCY_MARGIN = { ...MARGIN, bottom: 8 }
 const AXIS_WIDTH = 64
 const HOUR_MS = 60 * 60_000
 
@@ -41,6 +44,24 @@ function timeTicks([start, end]: [number, number]): number[] {
 }
 
 const hidden = (key: string) => <g key={key} />
+
+function ActualMarker({ cx, cy, index, payload, points }: DotItemDotProps) {
+  if (cx == null || cy == null) return null
+  // A line segment with one point has no visible stroke.
+  if (points[index - 1]?.y != null || points[index + 1]?.y != null) return null
+  const row = payload as ChartRow
+  if (row.overflow !== null || row.slow !== null || row.fast !== null)
+    return null
+  return (
+    <circle
+      className="marker-actual"
+      cx={cx}
+      cy={cy}
+      r={3}
+      fill="var(--viz-actual)"
+    />
+  )
+}
 
 function SlowMarker({ cx, cy, index, value }: DotItemDotProps) {
   if (value === null || cx == null || cy == null) return hidden(`s${index}`)
@@ -61,14 +82,22 @@ function FastMarker({ cx, cy, index, value }: DotItemDotProps) {
 }
 
 // Points up from just below the top edge, so it is not clipped.
-function OverflowMarker({ cx, cy, index, value, payload }: DotItemDotProps) {
-  if (value === null || cx == null || cy == null) return hidden(`o${index}`)
-  const alert = (payload as ChartRow).point?.alert
+function OverflowMarker({
+  cx,
+  cy,
+  value,
+  payload,
+  onHover,
+}: DotItemDotProps & { onHover: (id: string | null) => void }) {
+  if (value === null || cx == null || cy == null) return null
+  const point = (payload as ChartRow).point
+  if (!point) return null
   return (
     <path
-      key={`o${index}`}
-      className={alert ? 'marker-overflow alert' : 'marker-overflow'}
+      className={point.alert ? 'marker-overflow alert' : 'marker-overflow'}
       d={`M${cx} ${cy + 1}L${cx + 7} ${cy + 13}L${cx - 7} ${cy + 13}Z`}
+      onPointerEnter={() => onHover(point.id)}
+      onPointerLeave={() => onHover(null)}
     />
   )
 }
@@ -123,7 +152,10 @@ function PointTooltip({
       />
     )
   }
-  const { point } = row
+  return <PointDetails point={row.point} cap={cap} />
+}
+
+function PointDetails({ point, cap }: { point: LatencyPoint; cap: number }) {
   const above = point.outcome === 'success' && point.durationMs > cap
   return (
     <TooltipBox
@@ -158,27 +190,47 @@ function FailureTooltip({ active, payload }: TooltipContentProps) {
 }
 
 export function LatencyPlot({ model }: { model: ChartModel }) {
-  const ticks = timeTicks(model.domain)
-  const timeAxis = {
-    dataKey: 'time',
-    type: 'number' as const,
-    scale: 'time' as const,
-    domain: model.domain,
-    allowDataOverflow: true,
-    ticks,
-    tickFormatter: clockTime,
-    // Room for the next forecast's marker at the right edge.
-    padding: { left: 0, right: 10 },
-  }
+  const [hoveredOverflowId, setHoveredOverflowId] = useState<string | null>(
+    null,
+  )
+  // A dense chart can fit multiple samples in one pixel. While a triangle is
+  // hovered, its check ID takes precedence over the axis's nearest sample.
+  const hoveredPoint = model.rows.find(
+    (row) => row.overflow !== null && row.point?.id === hoveredOverflowId,
+  )?.point
+  useEffect(() => {
+    if (hoveredOverflowId === null) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHoveredOverflowId(null)
+    }
+    document.addEventListener('keydown', dismiss)
+    return () => document.removeEventListener('keydown', dismiss)
+  }, [hoveredOverflowId])
+
+  // Recharts rebuilds its markers when the axis changes. Keep them mounted
+  // while the tooltip changes so leaving a marker can dismiss it.
+  const timeAxis = useMemo(
+    () => ({
+      dataKey: 'time',
+      type: 'number' as const,
+      scale: 'time' as const,
+      domain: model.domain,
+      allowDataOverflow: true,
+      ticks: timeTicks(model.domain),
+      tickFormatter: clockTime,
+      // Room for the next forecast's marker at the right edge.
+      padding: { left: 0, right: 10 },
+    }),
+    [model.domain],
+  )
 
   return (
-    <div aria-hidden="true">
+    <div aria-hidden="true" className="latency-plot">
       <ComposedChart
         responsive
         accessibilityLayer={false}
         data={model.rows}
-        // Room below the plot for the lowest tick label.
-        margin={{ ...MARGIN, bottom: 8 }}
+        margin={LATENCY_MARGIN}
         style={{ width: '100%', height: 260 }}
       >
         <CartesianGrid vertical={false} stroke="var(--viz-grid)" />
@@ -190,7 +242,7 @@ export function LatencyPlot({ model }: { model: ChartModel }) {
           ticks={model.ticks}
           interval={0}
           width={AXIS_WIDTH}
-          tickFormatter={(v: number) => formatMs(v)}
+          tickFormatter={formatMs}
           stroke="var(--viz-axis)"
         />
         <Area
@@ -234,7 +286,7 @@ export function LatencyPlot({ model }: { model: ChartModel }) {
           type="linear"
           stroke="var(--viz-actual)"
           strokeWidth={2}
-          dot={false}
+          dot={ActualMarker}
           connectNulls={false}
           isAnimationActive={false}
         />
@@ -270,15 +322,23 @@ export function LatencyPlot({ model }: { model: ChartModel }) {
         <Line
           dataKey="overflow"
           stroke="none"
-          dot={OverflowMarker}
+          dot={(props) => (
+            <OverflowMarker {...props} onHover={setHoveredOverflowId} />
+          )}
           activeDot={false}
           isAnimationActive={false}
         />
         <Tooltip
+          active={hoveredPoint ? false : undefined}
           content={(props) => <PointTooltip {...props} cap={model.cap} />}
           isAnimationActive={false}
         />
       </ComposedChart>
+      {hoveredPoint && (
+        <div className="overflow-tooltip">
+          <PointDetails point={hoveredPoint} cap={model.cap} />
+        </div>
+      )}
       <ComposedChart
         responsive
         accessibilityLayer={false}

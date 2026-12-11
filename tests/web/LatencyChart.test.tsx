@@ -183,6 +183,49 @@ describe('LatencyChart', () => {
     expect(container.querySelectorAll('.marker-overflow')).toHaveLength(0)
   })
 
+  it('shows the exact spike details while hovering its overflow marker', async () => {
+    const user = userEvent.setup()
+    const { container } = render(
+      <LatencyPlot model={buildChartModel(incident())} />,
+    )
+    const marker = container.querySelector('.marker-overflow')!
+
+    await user.hover(marker)
+    expect(
+      screen.getByText('Latency 3,000 ms (above the chart scale)'),
+    ).toBeDefined()
+    await user.unhover(marker)
+    expect(
+      screen.queryByText('Latency 3,000 ms (above the chart scale)'),
+    ).toBeNull()
+
+    await user.hover(marker)
+    await user.keyboard('{Escape}')
+    expect(
+      screen.queryByText('Latency 3,000 ms (above the chart scale)'),
+    ).toBeNull()
+  })
+
+  it('draws isolated measurements beside failures and missing runs', () => {
+    const points = [
+      point(9),
+      point(8),
+      timeout(7),
+      point(6),
+      point(3),
+      timeout(2),
+      fast(1),
+      timeout(0),
+    ]
+    const { container } = render(
+      <LatencyPlot model={buildChartModel(series(points))} />,
+    )
+
+    expect(container.querySelectorAll('.marker-actual')).toHaveLength(2)
+    expect(container.querySelectorAll('.marker-fast')).toHaveLength(1)
+    expect(container.querySelectorAll('.marker-failure')).toHaveLength(3)
+  })
+
   it('keeps the text when the picture cannot load', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     function Broken(): never {

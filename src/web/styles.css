@@ -299,6 +299,20 @@ button {
   stroke-linecap: round;
 }
 
+.latency-plot {
+  position: relative;
+}
+
+.overflow-tooltip {
+  position: absolute;
+  inset-block-start: 2rem;
+  inset-inline-end: 0;
+  z-index: 1;
+  inline-size: max-content;
+  max-inline-size: min(100%, 20rem);
+  pointer-events: none;
+}
+
 .chart-tooltip {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border);
