@@ -4,7 +4,7 @@ Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://
 
 **Live demo:** <https://http-monitor.toheed-asghar.workers.dev> · **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Schema:** [SQL migration](src/worker/storage/migrations.ts)
 
-**Current status:** The monitor and dashboard are deployed on Cloudflare Workers. The first deployment was made manually with Wrangler. Automated deployment from GitHub Actions is **pending**: the workflow has a deploy job, but it has not yet succeeded on `main`. See [Deployment](#deployment) and [what has been verified](#production-verification).
+**Current status:** The monitor and dashboard are deployed on Cloudflare Workers. The first deployment was made manually with Wrangler. Automated deployment from GitHub Actions first succeeded on `main` on 2026-12-11. See [Deployment](#deployment) and [what has been verified](#production-verification).
 
 ## Run locally
 
@@ -215,7 +215,7 @@ npx wrangler deploy
 
 ### GitHub Actions deployment
 
-The `deploy` job in [the workflow](.github/workflows/ci.yml) runs only for a push to `main`, after the quality job passes. It has not yet succeeded on `main`.
+The `deploy` job in [the workflow](.github/workflows/ci.yml) runs only for a push to `main`, after the quality job passes. It first succeeded for [PR #7](https://github.com/ToheedAsghar/http-monitor/pull/7), merged to `main` at `4d8f903`: both `quality` and `deploy` passed in [GitHub Actions run 48761032312](https://github.com/ToheedAsghar/http-monitor/actions/runs/48761032312).
 
 - It deploys the build output that the quality job tested and uploaded, with the Wrangler version pinned in the lockfile. It does not build again.
 - It needs two repository secrets, added under **Settings > Secrets and variables > Actions**: `CLOUDFLARE_API_TOKEN`, an API token allowed to deploy Workers (Cloudflare’s “Edit Cloudflare Workers” template), and `CLOUDFLARE_ACCOUNT_ID`.
@@ -237,12 +237,17 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 - An unknown check ID and an unknown API route returned `404`, a `from` filter returned `400`, and `/api/v1/live` without an upgrade returned `426`.
 - A WebSocket client connected to `wss://http-monitor.toheed-asghar.workers.dev/api/v1/live` and had `ping` answered with `pong`. At 09:00:24 UTC it received `check.created` for the next scheduled run (ID 4, HTTP 200, 104 ms). The detail and list routes then returned that check.
 
+**After the first automated deployment** (verified by Codex on 2026-12-11):
+
+- The dashboard URL returned HTTP 200.
+- The secure WebSocket answered a heartbeat.
+- The scheduled check at 3:15 PM PKT (10:15 UTC) got HTTP 200 from httpbin, and was retrievable through the history, detail and cursor catch-up APIs.
+
 **Still pending.** None of these has been performed on the live URL:
 
 1. Loading the dashboard in a browser, and confirming that a scheduled check appears without a refresh and is still there after one.
 2. Disconnecting a browser across at least one scheduled run, reconnecting, and seeing each row once.
 3. Finding a scheduled invocation in the Worker’s observability logs.
-4. A successful automated deployment from `main`.
 
 ## Assumptions and trade-offs
 
