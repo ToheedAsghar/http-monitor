@@ -299,7 +299,10 @@ describe('history', () => {
     const fetch = globalThis.fetch
     let release = () => {}
     vi.stubGlobal('fetch', async (url: string) => {
-      await new Promise<void>((resolve) => (release = resolve))
+      // The live event also refreshes the latency chart, which is not held.
+      if (url !== '/api/v1/latency') {
+        await new Promise<void>((resolve) => (release = resolve))
+      }
       return fetch(url)
     })
 
@@ -330,6 +333,54 @@ describe('latency chart', () => {
     await screen.findByRole('table')
     expect(bodyRows()).toHaveLength(1)
     expect(screen.getByRole('button', { name: /^Details/ })).toBeDefined()
+  })
+})
+
+describe('latency chart refresh', () => {
+  async function liveWithHistory() {
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+    await screen.findByText('Live updates connected.')
+    // Settle the chart's first request.
+    await screen.findByText(/No checks in the last 24 hours yet/)
+    return latencyRequested.length
+  }
+
+  it('refreshes once for a live save and not for its duplicate', async () => {
+    const before = await liveWithHistory()
+
+    await act(async () => receive(2))
+    await vi.waitFor(() => expect(latencyRequested).toHaveLength(before + 1))
+    await act(async () => receive(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(latencyRequested).toHaveLength(before + 1)
+    expect(bodyRows()).toHaveLength(2)
+  })
+
+  it('refreshes once after catching up on checks missed while away', async () => {
+    const before = await liveWithHistory()
+
+    await act(async () => socket().onclose?.())
+    expect(screen.getByText(/Reconnecting/)).toBeDefined()
+    // The new socket's catch-up reads two missed checks over two pages.
+    replies['/api/v1/checks?after=c1'] = [
+      { body: { items: [check(2)], nextCursor: 'c2' } },
+    ]
+    replies['/api/v1/checks?after=c2'] = [{ body: page([3]) }]
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(latencyRequested).toHaveLength(before)
+    await act(async () => socket().onopen?.())
+
+    await screen.findByText('Live updates connected.')
+    expect(bodyRows()).toHaveLength(3)
+    await vi.waitFor(() => expect(latencyRequested).toHaveLength(before + 1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(latencyRequested).toHaveLength(before + 1)
   })
 })
 

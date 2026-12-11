@@ -3,7 +3,12 @@ import type { LatencySeries } from '../shared/latency'
 import { LatencyAlerts } from './LatencyAlerts'
 import { clockTime } from './latency-text'
 import { RetryNotice } from './RetryNotice'
-import { useLatency } from './use-latency'
+import type { Connection } from './live-checks'
+import {
+  useAlertAnnouncement,
+  useLatency,
+  useLatencyRefresh,
+} from './use-latency'
 
 // Recharts is most of the bundle, so the history does not wait for it.
 const LatencyChart = lazy(() =>
@@ -26,11 +31,20 @@ function statusText(series: LatencySeries | undefined, loading: boolean) {
   return ''
 }
 
-export function LatencyPanel() {
+type Props = {
+  // The newest check in the history, and the live connection's state, which
+  // tell the chart when to refresh.
+  newestCheckId: string | null
+  connection: Connection
+}
+
+export function LatencyPanel({ newestCheckId, connection }: Props) {
   const latency = useLatency()
+  useLatencyRefresh(newestCheckId, connection)
   const heading = useRef<HTMLHeadingElement>(null)
   const { data, error, isError, isFetching, isPending, refetch } = latency
   const status = statusText(data, isPending)
+  const announcement = useAlertAnnouncement(data)
 
   return (
     <section aria-labelledby="latency-heading">
@@ -55,9 +69,12 @@ export function LatencyPanel() {
           fallback={heading}
         />
       )}
-      {/* Always mounted, so that changes to its text are announced. */}
+      {/* Always mounted, so that changes to their text are announced. */}
       <p role="status" className={status ? 'notice' : undefined}>
         {status}
+      </p>
+      <p aria-live="polite" className="visually-hidden">
+        {announcement}
       </p>
       {data?.partialHistory && data.points.length > 0 && (
         <p className="muted">

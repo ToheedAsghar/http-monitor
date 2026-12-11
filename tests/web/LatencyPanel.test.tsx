@@ -1,14 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LatencySeries } from '../../src/shared/latency'
 import { LatencyPanel } from '../../src/web/LatencyPanel'
+import { clockTime } from '../../src/web/latency-text'
+import type { Connection } from '../../src/web/live-checks'
 import { fast, point, series, spike, steady, timeout } from './latency-fixtures'
 
 type Reply = { status?: number; body: unknown }
-// Used up in order. The last reply repeats.
-let replies: Reply[]
+// Used up in order. The last reply repeats. A promise holds its response
+// back until it settles.
+let replies: (Reply | Promise<Reply>)[]
 let requests: number
 
 beforeEach(() => {
@@ -22,11 +25,13 @@ beforeEach(() => {
       disconnect() {}
     },
   )
+  // Like a server that answers even after the browser gave up on it.
   vi.stubGlobal('fetch', async (url: string) => {
     if (url !== '/api/v1/latency') throw new Error(`Unexpected request: ${url}`)
     requests++
-    const { status = 200, body } =
-      replies.length > 1 ? replies.shift()! : replies[0]
+    const { status = 200, body } = await (replies.length > 1
+      ? replies.shift()!
+      : replies[0])
     return new Response(JSON.stringify(body), { status })
   })
 })
@@ -36,17 +41,42 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderPanel() {
+type Props = { newestCheckId: string | null; connection: Connection }
+
+function renderPanel(
+  props: Props = { newestCheckId: null, connection: 'connecting' },
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  render(
+  // Not in StrictMode, which repeats the first request (App.test.tsx uses it).
+  const panel = (next: Props) => (
     <QueryClientProvider client={client}>
-      <LatencyPanel />
-    </QueryClientProvider>,
+      <LatencyPanel {...next} />
+    </QueryClientProvider>
   )
-  return client
+  const { rerender } = render(panel(props))
+  return {
+    client,
+    update: async (next: Props) => {
+      await act(async () => rerender(panel(next)))
+    },
+  }
 }
+
+const live = (newestCheckId: string | null): Props => ({
+  newestCheckId,
+  connection: 'live',
+})
+
+function deferred() {
+  let resolve: (reply: Reply) => void = () => {}
+  const promise = new Promise<Reply>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+const announced = () =>
+  document.querySelector('[aria-live="polite"]')?.textContent ?? ''
 
 const failure = {
   status: 500,
@@ -173,5 +203,163 @@ describe('LatencyPanel', () => {
       screen.getByRole('heading', { name: 'Latency, last 24 hours' }),
     )
     expect(requests).toBe(2)
+  })
+})
+
+describe('live refresh', () => {
+  // The same view a check later: the spike and timeout are still there and
+  // a new HTTP 503 has arrived.
+  function later(): LatencySeries {
+    const base = incident()
+    const points = [
+      ...base.points.slice(1),
+      point(-1, {
+        id: 'p-1',
+        outcome: 'http_error',
+        statusCode: 503,
+        durationMs: 180,
+        alert: { reasons: ['failure'] },
+      }),
+    ]
+    return { ...base, snapshotAt: points.at(-1)!.checkedAt, points }
+  }
+
+  it('refreshes once for a new check and announces only its alert', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+    expect(requests).toBe(1)
+    // The alerts already in the first view are not news.
+    expect(announced()).toBe('')
+
+    replies = [{ body: later() }]
+    await update(live('b'))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+
+    expect(requests).toBe(2)
+    expect(announced()).toBe(
+      `New alert: ${clockTime(later().snapshotAt)}, Failed: HTTP error (HTTP 503) after 180 ms.`,
+    )
+  })
+
+  it('ignores duplicate events and refreshes that bring no new alert', async () => {
+    replies = [{ body: incident() }]
+    const { client, update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+    replies = [{ body: later() }]
+    await update(live('b'))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    const message = announced()
+    const region = document.querySelector('[aria-live="polite"]')!
+    const changes: string[] = []
+    new MutationObserver(() => changes.push(region.textContent!)).observe(
+      region,
+      { subtree: true, childList: true, characterData: true },
+    )
+
+    // The same event again leaves the newest check, so nothing is fetched.
+    await update(live('b'))
+    expect(requests).toBe(2)
+    // A refresh with the same alerts, as a burst of events could cause.
+    await act(() => client.refetchQueries({ queryKey: ['latency'] }))
+    expect(requests).toBe(3)
+
+    expect(changes).toEqual([])
+    expect(announced()).toBe(message)
+    const list = screen.getByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(list.querySelectorAll(':scope > ul > li')).toHaveLength(3)
+  })
+
+  it('waits for the catch-up after a disconnect, then refreshes once', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    // Checks saved while disconnected arrive in catch-up pages.
+    await update({ newestCheckId: 'a', connection: 'reconnecting' })
+    await update({ newestCheckId: 'b', connection: 'reconnecting' })
+    await update({ newestCheckId: 'c', connection: 'reconnecting' })
+    expect(requests).toBe(1)
+
+    replies = [{ body: later() }]
+    await update(live('c'))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(requests).toBe(2)
+    expect(announced()).toMatch(/^New alert: .*HTTP 503/)
+  })
+
+  it('refreshes after a reconnect that missed nothing', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    await update({ newestCheckId: 'a', connection: 'reconnecting' })
+    await update(live('a'))
+
+    await vi.waitFor(() => expect(requests).toBe(2))
+  })
+
+  it('does not refresh when the first connection goes live', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel()
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    await update(live('a'))
+    expect(requests).toBe(1)
+  })
+
+  it('never lets an older response replace a newer one', async () => {
+    const slow = deferred()
+    replies = [slow.promise, { body: later() }]
+    const { update } = renderPanel(live('a'))
+    expect(requests).toBe(1)
+
+    // A save lands while the first request is still out.
+    await update(live('b'))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    const asOf = `as of ${clockTime(later().snapshotAt)}.`
+    expect(screen.getByText(new RegExp(asOf))).toBeDefined()
+
+    // The first request answers last, with the older view.
+    await act(async () => slow.resolve({ body: incident() }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(screen.getByText(new RegExp(asOf))).toBeDefined()
+    expect(screen.getByRole('region', { name: /Alerts.*\(3\)/ })).toBeDefined()
+  })
+
+  it('keeps a newer view when a refresh returns an older snapshot', async () => {
+    replies = [{ body: later() }]
+    const { update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+
+    replies = [{ body: incident() }]
+    await update(live('b'))
+    await vi.waitFor(() => expect(requests).toBe(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(screen.getByRole('region', { name: /Alerts.*\(3\)/ })).toBeDefined()
+    expect(
+      screen.getByText(new RegExp(`as of ${clockTime(later().snapshotAt)}`)),
+    ).toBeDefined()
+  })
+
+  it('keeps the last good chart when a refresh fails, and retries', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel(live('a'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    replies = [failure]
+    await update(live('b'))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(
+      `Could not refresh the latency chart, so it shows checks up to ${clockTime(incident().snapshotAt)}. Something went wrong`,
+    )
+    expect(screen.getByText(/Chart data as a table/)).toBeDefined()
+    expect(screen.getByRole('region', { name: /Alerts.*\(2\)/ })).toBeDefined()
+
+    replies = [{ body: later() }]
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
