@@ -344,7 +344,7 @@ The **monitoring service** is the core component selected for comprehensive test
 Some tests inject failures on purpose, so a passing run prints a few error lines from `workerd`. These are expected:
 
 - `Uncaught (in promise) … injected: SQLITE_CONSTRAINT`, from the test in [`tests/worker/retention-recovery.test.ts`](tests/worker/retention-recovery.test.ts) that makes cleanup fail partway and checks that saving and broadcasting continue.
-- `disconnected: other end of WebSocketPipe was destroyed`, from the tests in `latency-alerts.test.ts` and `retention-recovery.test.ts` that close their live socket as they finish, without waiting for the close handshake.
+- `disconnected: other end of WebSocketPipe was destroyed`, from the tests in [`tests/worker/latency-alerts.test.ts`](tests/worker/latency-alerts.test.ts) and [`tests/worker/retention-recovery.test.ts`](tests/worker/retention-recovery.test.ts) that close their live socket as they finish, without waiting for the close handshake.
 
 The run passes when Vitest reports every test passed and the coverage gate holds.
 
@@ -371,7 +371,7 @@ Run these against a local server. What has been checked on the live URL is liste
    }).listen(8099, '127.0.0.1')
    ```
 
-   Set `TARGET_URL=http://127.0.0.1:8099/anything` in `.dev.vars`, replacing any existing `TARGET_URL` line, and restart `npm run dev`. A local target is fine here, although the deployed target must be public, because this history stays on your machine. Set the browser offline as in step 3, and wait until the dashboard shows that it is reconnecting. Then run:
+   Set `TARGET_URL=http://127.0.0.1:8099/anything` in `.dev.vars`, replacing any existing `TARGET_URL` line, and restart `npm run dev`. A local target is fine here, because this history stays on your machine. The deployed target must still be public. Set the browser offline as in step 3, and wait until the dashboard shows that it is reconnecting. Then run:
 
    ```sh
    for i in $(seq 55); do curl -s -o /dev/null 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'; done
