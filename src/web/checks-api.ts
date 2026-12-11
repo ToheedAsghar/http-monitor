@@ -1,4 +1,5 @@
 import type { ApiError, CheckDetail, CheckList } from '../shared/checks'
+import type { LatencySeries } from '../shared/latency'
 
 const REQUEST_TIMEOUT_MS = 15_000
 
@@ -45,4 +46,12 @@ export function fetchCheck(
   signal?: AbortSignal,
 ): Promise<CheckDetail> {
   return getJson(`/api/v1/checks/${encodeURIComponent(id)}`, signal)
+}
+
+// `demo` selects the API's fixed synthetic series instead of saved checks.
+export function fetchLatency(
+  signal?: AbortSignal,
+  demo?: 'spike',
+): Promise<LatencySeries> {
+  return getJson(`/api/v1/latency${demo ? `?demo=${demo}` : ''}`, signal)
 }

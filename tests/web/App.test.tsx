@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CheckDetail } from '../../src/shared/checks'
 import { App } from '../../src/web/App'
 import { check, page } from './fixtures'
+import { series } from './latency-fixtures'
 
 class FakeWebSocket {
   static all: FakeWebSocket[] = []
@@ -28,17 +29,23 @@ class FakeWebSocket {
 type Reply = { status?: number; body: unknown }
 // Replies by URL. A list is used up in order and its last entry repeats.
 let replies: Record<string, Reply[]>
+// History and detail requests. The latency chart's are counted apart.
 const requested: string[] = []
+const latencyRequested: string[] = []
+const emptyLatency = series([], { nextForecast: null })
 
 const socket = () => FakeWebSocket.all.at(-1)!
 
 beforeEach(() => {
-  replies = {}
+  replies = { '/api/v1/latency': [{ body: emptyLatency }] }
   requested.length = 0
+  latencyRequested.length = 0
   FakeWebSocket.all = []
   vi.stubGlobal('WebSocket', FakeWebSocket)
   vi.stubGlobal('fetch', async (url: string) => {
-    requested.push(url)
+    ;(url.startsWith('/api/v1/latency') ? latencyRequested : requested).push(
+      url,
+    )
     const queue = replies[url]
     if (!queue) throw new Error(`Unexpected request: ${url}`)
     const { status = 200, body } = queue.length > 1 ? queue.shift()! : queue[0]
@@ -294,7 +301,10 @@ describe('history', () => {
     const fetch = globalThis.fetch
     let release = () => {}
     vi.stubGlobal('fetch', async (url: string) => {
-      await new Promise<void>((resolve) => (release = resolve))
+      // The live event also refreshes the latency chart, which is not held.
+      if (url !== '/api/v1/latency') {
+        await new Promise<void>((resolve) => (release = resolve))
+      }
       return fetch(url)
     })
 
@@ -308,6 +318,117 @@ describe('history', () => {
       row.querySelector('time')?.getAttribute('dateTime'),
     )
     expect(times).toEqual([4, 3, 2, 1].map((id) => check(id).checkedAt))
+  })
+})
+
+describe('latency chart', () => {
+  it('leaves the history usable when the chart cannot load', async () => {
+    replies['/api/v1/latency'] = [failure]
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not load the latency chart',
+    )
+    await screen.findByRole('table')
+    expect(bodyRows()).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /^Details/ })).toBeDefined()
+  })
+})
+
+describe('latency chart refresh', () => {
+  async function liveWithHistory() {
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+    await screen.findByText('Live updates connected.')
+    // Settle the chart's first request.
+    await screen.findByText(/No checks in the last 24 hours yet/)
+    return latencyRequested.length
+  }
+
+  it('refreshes once for a live save and not for its duplicate', async () => {
+    const before = await liveWithHistory()
+
+    await act(async () => receive(2))
+    await vi.waitFor(() => expect(latencyRequested).toHaveLength(before + 1))
+    await act(async () => receive(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(latencyRequested).toHaveLength(before + 1)
+    expect(bodyRows()).toHaveLength(2)
+  })
+
+  it('refreshes once after catching up on checks missed while away', async () => {
+    const before = await liveWithHistory()
+
+    await act(async () => socket().onclose?.())
+    expect(screen.getByText(/Reconnecting/)).toBeDefined()
+    // The new socket's catch-up reads two missed checks over two pages.
+    replies['/api/v1/checks?after=c1'] = [
+      { body: { items: [check(2)], nextCursor: 'c2' } },
+    ]
+    replies['/api/v1/checks?after=c2'] = [{ body: page([3]) }]
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(latencyRequested).toHaveLength(before)
+    await act(async () => socket().onopen?.())
+
+    await screen.findByText('Live updates connected.')
+    expect(bodyRows()).toHaveLength(3)
+    await vi.waitFor(() => expect(latencyRequested).toHaveLength(before + 1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(latencyRequested).toHaveLength(before + 1)
+  })
+})
+
+describe('latency demo', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('shows the demo chart beside the real history', async () => {
+    window.history.replaceState(null, '', '/?demo=spike')
+    replies['/api/v1/latency?demo=spike'] = [
+      {
+        body: series([], {
+          nextForecast: null,
+          demo: true,
+          targetUrl: 'https://demo.invalid/latency-spike',
+        }),
+      },
+    ]
+    replies['/api/v1/checks'] = [{ body: page([1]) }]
+    replies['/api/v1/checks?after=c1'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+
+    await screen.findByText('Live updates connected.')
+    expect(
+      screen.getByRole('link', { name: 'Return to live data' }),
+    ).toBeDefined()
+    await act(async () => receive(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(bodyRows()).toHaveLength(2)
+    expect(new Set(latencyRequested)).toEqual(
+      new Set(['/api/v1/latency?demo=spike']),
+    )
+  })
+
+  it('shows the live view for any other demo value', async () => {
+    window.history.replaceState(null, '', '/?demo=other')
+    replies['/api/v1/checks'] = [{ body: page([]) }]
+    renderApp()
+    await openSocket()
+
+    await screen.findByText(/No checks in the last 24 hours yet/)
+    expect(new Set(latencyRequested)).toEqual(new Set(['/api/v1/latency']))
+    expect(
+      screen.queryByRole('link', { name: 'Return to live data' }),
+    ).toBeNull()
   })
 })
 

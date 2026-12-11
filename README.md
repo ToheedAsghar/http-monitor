@@ -1,6 +1,6 @@
 # HTTP Monitor
 
-Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://httpbin.org/anything` every five minutes with a fresh randomized JSON payload and saves each result. A React dashboard shows the results as they are saved, lets reviewers inspect the request and response, and recovers rows missed while the browser was disconnected.
+Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://httpbin.org/anything` every five minutes with a fresh randomized JSON payload and saves each result. A React dashboard shows the results as they are saved, lets reviewers inspect the request and response, and recovers rows missed while the browser was disconnected. A latency chart compares each check with a rolling one-hour baseline and a forecast, and marks failed and unusually slow checks. See [Latency analysis](#latency-analysis-option-a).
 
 **Live demo:** <https://http-monitor.toheed-asghar.workers.dev> · **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Schema:** [SQL migrations](src/worker/storage/migrations.ts)
 
@@ -75,24 +75,28 @@ flowchart LR
 
 One Worker serves the dashboard assets and the API from the same origin. The scheduled handler makes the outbound check and hands the result to a single Durable Object, which inserts it into SQLite and then broadcasts it to the connected sockets.
 
-| Path                  | Contents                                                       |
-| --------------------- | -------------------------------------------------------------- |
-| `src/worker/monitor/` | The checker and its configuration, in plain TypeScript         |
-| `src/worker/storage/` | Durable Object, queries, cursors, retention and SQL migrations |
-| `src/worker/routes/`  | REST and WebSocket routes                                      |
-| `src/shared/`         | Response and event types used by both sides                    |
-| `src/web/`            | Dashboard, API client, live connection logic and reducer       |
-| `tests/`              | Tests for the `workerd` and `jsdom` environments               |
+| Path                    | Contents                                                           |
+| ----------------------- | ------------------------------------------------------------------ |
+| `src/worker/monitor/`   | The checker and its configuration, in plain TypeScript             |
+| `src/worker/storage/`   | Durable Object, queries, cursors, retention and SQL migrations     |
+| `src/worker/analytics/` | Latency baseline, forecast, alert rules, alert log and demo series |
+| `src/worker/routes/`    | REST and WebSocket routes                                          |
+| `src/shared/`           | Response and event types used by both sides                        |
+| `src/web/`              | Dashboard, API client, live connection logic and reducer           |
+| `tests/`                | Tests for the `workerd` and `jsdom` environments                   |
 
 ### Dashboard
 
 A responsive table shows each check’s time in the viewer’s time zone, its outcome and HTTP status, and its duration. Each row has a keyboard-accessible **Details** button that loads the request JSON, response body, metadata and error. Payloads are rendered as text only. If retention has removed the body, the panel says “Response body expired”. If the whole record has been deleted since the row was loaded, it says that the check is no longer in the history, with no retry. **Load older** pages back through history. Loading, empty, error and reconnecting states are shown, and rows stay on screen while reconnecting.
+
+Above the history, a latency chart covers the last 24 hours. It is described under [Latency analysis](#latency-analysis-option-a).
 
 ### State management
 
 - **TanStack Query** handles the REST requests the user sees: the first history page, row details and older pages. Interval refetching and refetch on focus or reconnect are off for the list, so that the live connection alone coordinates catch-up.
 - **A reducer** ([`merge-checks.ts`](src/web/merge-checks.ts)) owns the rendered list. History pages, older pages, catch-up pages and live events all merge into it by saved ID, newest saved first.
 - **The live controller** ([`live-checks.ts`](src/web/live-checks.ts)), plain TypeScript without React, owns the socket, the heartbeat, retries and the sync cursor.
+- **One latency query** in TanStack Query holds the chart's snapshot. It does not refetch on an interval or on focus. The live connection refreshes it after a new saved check and after a reconnect's catch-up, as described under [the chart](#the-chart).
 
 How the controller avoids gaps and duplicates:
 
@@ -116,17 +120,20 @@ References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/
 
 ## REST and WebSocket contract
 
-Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
+Response types are in [`src/shared/checks.ts`](src/shared/checks.ts) and, for latency, [`src/shared/latency.ts`](src/shared/latency.ts).
 
-| Endpoint                 | Purpose                                                                                                                                                                 |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100.          |
-| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown or deleted ID.                                        |
-| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected. |
+| Endpoint                 | Purpose                                                                                                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100.                  |
+| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown or deleted ID.                                                |
+| `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected.         |
+| `GET /api/v1/latency`    | Return the latency series of the configured target for the 24 hours ending now. With `demo=spike`, return the synthetic demo series instead. Any other `demo` value gets `400`. |
 
 The detail response has a boolean `responseBodyExpired`. It is `true` when a stored body was removed because of its age, and `responseBody` is then `null`. It is `false` when the body is present or none was ever stored. The recorded content type, size and truncation flag are kept. Summaries, lists and live events do not carry this field.
 
 Summaries carry an ID, opaque cursor, target URL, check time, status, duration and outcome. The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. A cursor keeps working after the check it came from has been deleted.
+
+The latency series is `{ snapshotAt, viewStart, targetUrl, demo, partialHistory, points, nextForecast }`. Each point has the check's ID, time, measured duration, outcome and status, its baseline `{ sampleCount, mean, standardDeviation }`, its forecast `{ value, lower, upper }` or `null`, a `fast` flag and an `alert` with its `reasons` or `null`. Points carry no payloads. `nextForecast` is the forecast for the next five-minute boundary in UTC. `demo` is `true` only for `demo=spike`. The fields are defined in [Latency analysis](#latency-analysis-option-a).
 
 Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, `426` for a live request that is not an upgrade, `503` for a live request beyond the connection limit, and `500` for an unexpected failure.
 
@@ -135,6 +142,108 @@ A text `ping` on the socket is answered with `pong` without waking a hibernating
 ### Deferred: date filters
 
 V1 has no `from` or `to` filters. Pages are ordered by save order, while a date range matches on check time, so a filtered request could scan and sort every matching row to return one page. The dashboard does not use date filters, so they wait for a design that keeps reads bounded.
+
+## Latency analysis (Option A)
+
+The optional enhancement adds rolling latency statistics, a simple forecast, alerts and a chart. It reads the same saved checks as the history. Nothing new is stored. The analysis is in [`src/worker/analytics/latency.ts`](src/worker/analytics/latency.ts) and the series route in [`src/worker/routes/latency.ts`](src/worker/routes/latency.ts).
+
+### Rolling baseline
+
+Each check is compared with the successful checks of the same target saved in the **60 minutes strictly before it**. The window includes its lower bound and leaves out the check itself and any check saved at the same time. The baseline is the mean and the sample standard deviation (n − 1) of their durations. Failed checks are not part of it.
+
+- **Why one hour.** At five-minute intervals an hour holds at most about 12 successes. It adapts within an hour to a new normal, such as a slower upstream region, and it is ready soon after the monitor starts.
+- **The 24-hour alternative.** A 24-hour window would give a steadier mean and deviation and would smooth out daily cycles. A fully warm 24-hour line for the whole 24-hour view needs about 48 hours of data, and it reacts slowly to a lasting change.
+- **The cost of one hour.** With 12 or fewer samples, the standard deviation is noisy. A quiet hour can give a small deviation, which is why slow alerts also need a 50 ms margin.
+- **Outliers.** The mean and standard deviation are sensitive to outliers. One spike raises both and widens the band for about an hour, until it leaves the window. Checks in that hour are then less likely to alert. The median and the median absolute deviation (MAD) would resist this better and suit skewed latency. They are a [future improvement](#future-improvements).
+
+**Warm-up.** A check has no baseline or forecast until the target has at least one hour of observed history before it, and that hour holds at least six successful checks. Until then `mean`, `standardDeviation` and `forecast` are `null`, and `sampleCount` still counts the successes. The dashboard says that the chart is warming up.
+
+**Lookback and cost.** The route reads 26 hours of metadata, the 24-hour view and two hours before it, so that checks at the left edge of the view have a baseline and a band of their own. The earlier checks feed the statistics and are not returned. One indexed query reads the ID, time, duration, status and outcome, with no payloads, newest first, capped at 400 rows. 26 hours of five-minute checks is 312 rows. The Worker tests check the SQLite query plan: it walks `checks_checked_at_idx` without a sort and stops after 401 rows of the target. The walk is by time only, so it also visits the checks of other targets saved in the same 26 hours. A second query looks back over at most 400 checks before the lookback to find whether the target has an earlier check.
+
+Each request to the route costs one Durable Object call with these two bounded reads, then an analysis that replays each point against the checks in its hour. Like `/api/v1/checks`, the route is public, unauthenticated and not cached. The live series sends no `Cache-Control`, because a cached response would defeat the live refresh. Caching and rate limiting are [future improvements](#future-improvements).
+
+**`partialHistory`** is `true` when the analysis near the start of the view may be missing earlier checks: either the read reached its cap, or the saved history does not reach back to the start of the lookback. Points near the start then warm up later, or their band rests on fewer errors. The dashboard shows a note.
+
+### Forecast and estimated prediction band
+
+The forecast is [simple exponential smoothing](https://otexts.com/fpp3/ses.html) with α = 0.3 over the successful checks in the same trailing hour as the baseline. It is seeded with the oldest of them and smoothed through the rest in order. Every forecast uses strictly earlier data, so a check never sees itself, and adding later checks never changes an earlier point.
+
+The band is the forecast ± 2 × the root mean squared error (RMSE) of earlier forecasts. It needs at least six successful checks in the hour with a forecast of their own, and is `null` until then. The lower bound is never below 0.
+
+This is an estimated [prediction band](https://otexts.com/fpp3/prediction-intervals.html): it describes where the next single check may fall. It is not a confidence interval for the mean, which would be much narrower. It promises no coverage percentage, because its errors come from at most an hour of checks and latency has a long right tail.
+
+**Forecast comparison.** A deterministic fixture in [`tests/worker/latency.test.ts`](tests/worker/latency.test.ts), “forecast against the last observation”, compares the forecast with simply repeating the last check. It has 36 successes every five minutes: 120 ms with a repeating noise pattern, a +480 ms spike at index 18, and a level shift to 160 ms from index 24. Over the 24 checks that have a forecast:
+
+| Method                         | RMSE      | Mean absolute error |
+| ------------------------------ | --------- | ------------------- |
+| Exponential smoothing, α = 0.3 | 102.99 ms | 45.43 ms            |
+| Last observation               | 133.01 ms | 56.04 ms            |
+
+Smoothing has the lower error because one spike does not become the next forecast in full. It is one fixture, not a general claim.
+
+### Alert rules
+
+Each check has at most one alert, with one or more reasons:
+
+- **`failure`**: any outcome other than success, including during warm-up. The outcome, HTTP status when present, and elapsed time are shown with it.
+- **`above_mean`**: a success slower than mean + 3 × standard deviation, and at least 50 ms above the mean.
+- **`above_forecast`**: a success above the upper band, and at least 50 ms above the forecast.
+
+A success below the lower band is marked **fast**. It is shown, but it is not an alert. The rules use the measured duration, never a value capped for display.
+
+The dashboard derives alerts from the current rules each time it reads the series. Changing a threshold therefore changes the markers of past checks too. The logs below record the rules that were active when each check ran.
+
+### Alert logs
+
+After the scheduled check is saved and broadcast, the Worker reads up to two hours of the target’s metadata through the Durable Object and evaluates the new check, selected by its saved ID, with the same rules. A failed or slow check logs one warning:
+
+```json
+{
+  "event": "latency.alert",
+  "checkId": 25,
+  "checkedAt": "2026-01-03T12:00:00.000Z",
+  "targetUrl": "https://target.test/anything",
+  "outcome": "success",
+  "statusCode": 200,
+  "durationMs": 300,
+  "reasons": ["above_mean", "above_forecast"],
+  "baseline": { "sampleCount": 12, "mean": 35, "standardDeviation": 5.22 },
+  "forecast": { "value": 35.8, "lower": 24.2, "upper": 47.4 }
+}
+```
+
+This example comes from a test fixture, with values rounded here. The target is redacted as in `check.saved`. Normal and fast successes log nothing, and a failed save logs `check.failed` and no alert. If the read or the analysis fails, the Worker logs `latency.alert_failed` with the check ID and the error name only. The saved row, the live event, retention and the reported result of the invocation are unaffected. The code is in [`src/worker/analytics/latency-alerts.ts`](src/worker/analytics/latency-alerts.ts).
+
+### The chart
+
+The chart is drawn with [Recharts](https://recharts.github.io/en-US/api/Area/) and loads separately, so the history does not wait for it.
+
+- It shows the measured latency, the rolling mean, the forecast made before each check, the estimated prediction band as a shaded area, and the forecast for the next check with its band.
+- Slow alerts and fast checks have their own markers. Failed checks are in a strip under the chart, aligned to the same time axis, with the outcome, HTTP status and elapsed time in their tooltip.
+- The latency line breaks at failed checks; every line breaks at missing runs, a gap of more than 7.5 minutes.
+- The latency axis is linear. With at least 20 successful checks in view, it ends at the larger of 250 ms and 1.25 × the nearest-rank 95th percentile of their durations. With fewer, it shows the full range, at least 250 ms. A success above the scale is drawn at the top edge with a triangle, and its exact latency is in the tooltip and the data table. Notes under the chart say when the band, mean or forecast goes above the scale.
+- Forecasts and alerts always use raw values. The check’s five-second timeout is unchanged, so a timeout is recorded at about 5000 ms in the failure strip.
+- The chart itself is hidden from assistive technology. Its caption explains what it shows, and a **Chart data as a table** disclosure lists every check, the next forecast and each missing interval. The alert list and the table can be reached and scrolled by keyboard. New alerts are announced in a polite live region.
+- The chart refreshes after a live event brings a check it has not seen, and once after a reconnect’s catch-up. A request in flight is cancelled, an older snapshot never replaces a newer one, and a failed refresh keeps the last chart with a **Try again** button.
+
+### Reviewer walkthrough
+
+A healthy endpoint rarely spikes, so alerts are reproduced with fixtures and a demo.
+
+1. **Deterministic fixtures.** Run:
+
+   ```sh
+   npm run test -- --project worker tests/worker/latency.test.ts tests/worker/latency-api.test.ts tests/worker/latency-alerts.test.ts
+   npm run test -- --project web tests/web/LatencyChart.test.tsx tests/web/LatencyPanel.test.tsx
+   ```
+
+   The Worker tests replay fixed series in local `workerd`. They cover warm-up, the exact window cutoff, equal timestamps, zero variance, both band edges and the 50 ms margin, a slow spike that alerts with both reasons, a timeout and an HTTP 503 that alert during warm-up, recovery to normal checks without alerts, a fast check without an alert, and the forecast comparison above. The alert-log tests run the scheduled handler and check one `latency.alert` per failed or slow check, none for normal or fast checks, and that a failed analysis keeps the save, broadcast and cleanup. The web tests render the chart and panel in `jsdom`: a spike above the scale with its exact value, failures with outcome and status, a fast marker, gaps, live refresh and reconnect.
+
+2. **Demo.** Open <https://http-monitor.toheed-asghar.workers.dev/?demo=spike> once the feature is deployed, or `/?demo=spike` on the local dev or preview server. It needs no saved checks. The chart is labelled as demo data and has a **Return to live data** link. It shows a synthetic target, `https://demo.invalid/latency-spike`, with checks every five minutes up to the last five-minute boundary in UTC: a normal cycle around 120 ms, a 900 ms success that alerts with both slow reasons, a 5 s timeout and an HTTP 503 in the failure strip, recovery, and a 60 ms fast check about 20 minutes before the end. The demo series comes from `GET /api/v1/latency?demo=spike`. It runs through the same analyzer, does not read or write storage, logs no alerts, and does not change when a live check arrives.
+
+3. **Live refresh.** Open the dashboard without `demo` and wait for the next scheduled check, or invoke the scheduled handler locally. The new row appears in the history, and the chart refreshes with a new point. To check recovery, go offline in Chrome DevTools across a scheduled run and come back. The history adds the missed check once, and the chart refreshes once.
+
+The fixtures and the local demo are local evidence. What has been checked in production is listed under [production verification](#production-verification).
 
 ## Data retention
 
@@ -194,11 +303,12 @@ ALTER TABLE checks ADD COLUMN response_body_expired INTEGER NOT NULL
 
 The **monitoring service** is the core component selected for comprehensive testing. It decides how to classify and record each request, so a bug there directly affects the accuracy of the dashboard. Its tests use local fixtures, a controlled clock and an abort signal, independently of the public upstream service.
 
-| Layer                              | What the tests cover                                                                                                                                                                                                |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Monitoring service**             | The randomized JSON POST, duration, successful and non-2xx responses, timeouts, network failures, body-read failures, streaming truncation and configuration validation.                                            |
-| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination and its read cost, save-before-broadcast, the live socket, and retention cutoffs, batches and failures. |
-| **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, expired and deleted checks, loading, empty and error states, and focus.          |
+| Layer                              | What the tests cover                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Monitoring service**             | The randomized JSON POST, duration, successful and non-2xx responses, timeouts, network failures, body-read failures, streaming truncation and configuration validation.                                                                                                       |
+| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination and its read cost, save-before-broadcast, the live socket, and retention cutoffs, batches and failures.                                                            |
+| **Latency analysis**               | Baseline windows and warm-up, equal timestamps, the forecast and band, alert rules and margins, the forecast comparison, the latency route, its query plan and row cap, the demo series, and scheduled alert logs.                                                             |
+| **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, expired and deleted checks, loading, empty and error states, focus, and the latency chart, its scale, markers, data table and live refresh. |
 
 `npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold.
 
@@ -271,6 +381,14 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
   - **Result.** ID 85 appeared exactly once among the 51 rows, and it was still there after a reload.
 - **Scheduled log events.** `wrangler tail http-monitor --format json` streams the Worker’s logs live and read-only. It showed the `*/5 * * * *` scheduled invocations logging `check.saved` for IDs 79, 80, 81 and 85, with the same outcomes as the saved rows. For example, ID 80 at 15:20:24 got HTTP 200 in 39 ms.
 
+**Latency analysis, pending.** These need the feature to be merged and deployed by the GitHub Actions workflow, and have not been done yet:
+
+- Open the dashboard and see the latency chart for real saved checks.
+- See a real scheduled check add a point to the chart and a row to the history without a reload.
+- Go offline across a scheduled run and see the chart refresh once after catch-up.
+- Open `/?demo=spike` and see the labelled demo, then return to live data.
+- Find a `latency.alert` event for a real failed or slow check, if one happens, with `wrangler tail`.
+
 **Still pending.** Find a scheduled `check.saved` event in the Worker’s persisted logs in Cloudflare Observability, for example `checkId` 79 at 15:15:24 UTC on 2026-12-11. The live tail above shows the same log line, but it does not read the Observability store. This check needs the Cloudflare dashboard, or an API token with read access to Workers Observability.
 
 ## Assumptions and trade-offs
@@ -286,6 +404,8 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 ## Future improvements
 
 - **Operations:** Alert on missed or failing scheduled runs, and check the live URL after each automated deploy.
-- **Optional assessment enhancement:** Consider rolling latency statistics, anomaly markers, a simple forecast and alerts once the core is verified. V1 includes no optional enhancement.
+- **Robust latency statistics:** Use the median and MAD for the baseline, so that one spike does not widen the band for an hour, and consider a 24-hour or time-of-day baseline once there is enough history.
+- **Read route limits:** Cache or rate-limit the public read routes, `/api/v1/checks` and `/api/v1/latency`, so that heavy traffic cannot keep the Durable Object busy. A cache must not hold the live latency series past the next saved check.
+- **Alert delivery:** Send `latency.alert` to a notification channel, with deduplication across consecutive failures. Alerts are logs only today.
 - **Time-range browsing:** Add date filters whose reads stay bounded, and use them in the dashboard.
 - **More endpoints:** Move to one Durable Object per monitor if load or isolation requires it, with a shared read model for summaries.
