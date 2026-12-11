@@ -389,7 +389,13 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 - At a 375 px viewport, `/?demo=spike` was labelled as synthetic and showed the exact **900 ms** latency of the spike drawn at the top edge of the chart, in the tooltip and the data table. **Return to live data** restored the production chart with check 114.
 - The Wrangler live tail showed `check.saved` for both IDs from the `*/5 * * * *` Cron trigger.
 
-**Still pending.** A `latency.alert` log in production: neither observed check qualified for an alert, and no failure was triggered. The persisted `check.saved` event in Cloudflare Observability, for example for check 113: the query returned HTTP 403 with the available credentials, so it needs Observability read access.
+**Production alert log on 2026-12-11, 19:14 to 19:21 UTC.** Version `98870367-598c-478d-9f8f-1fce736be4d6` was deployed for main merge commit `79789c6` by [GitHub Actions run 48855580623](https://github.com/ToheedAsghar/http-monitor/actions/runs/48855580623). `wrangler tail http-monitor --format json` was streaming its logs read-only. Nothing was triggered.
+
+- Scheduled check **127** at 19:15 UTC returned HTTP 200 in 286 ms. It logged `check.saved` and no alert.
+- Scheduled check **128** started at **19:20:24.199 UTC** and returned HTTP 200 in **718 ms**, a naturally slow response from httpbin. The invocation logged `check.saved`, then `latency.alert` with reasons `above_mean` and `above_forecast`. The baseline had 12 successful checks, with a mean of 236.1 ms and a standard deviation of 118.6 ms, so the mean rule’s limit was 592.0 ms. The forecast was 278.1 ms, with an estimated band of 23.2 to 533.0 ms. The logged baseline, forecast and reasons matched the point for check 128 in `GET /api/v1/latency`.
+- The 24-hour series also marks six earlier slow successes (IDs 40, 55, 68, 95, 107 and 111) under the current rules. They were saved before alert logging was deployed at 17:59 UTC, so they have no `latency.alert` log.
+
+**Persisted `check.saved` in Cloudflare Observability on 2026-12-11 at 19:25 UTC.** The event was read in the Workers Logs dashboard, because a query through the Observability API returned HTTP 403 with the available credentials. Check 129 started at 19:25:24.280 UTC in the scheduled run of the `*/5 * * * *` trigger on version `98870367-598c-478d-9f8f-1fce736be4d6`. The same trace holds the `MonitorObject` `saveCheck` RPC event, logged at 19:25:24.715 UTC with outcome `ok` and 172 ms wall time, and the `check.saved` event, logged at 19:25:24.798 UTC: check 129, `success`, status 200 and 320 ms, with target `https://httpbin.org/anything`. The Worker logs `check.saved` only after `saveCheck` returns. `GET /api/v1/checks/129` returned the same ID, status, duration and outcome.
 
 ## Assumptions and trade-offs
 
