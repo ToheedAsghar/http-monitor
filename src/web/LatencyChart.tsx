@@ -206,6 +206,8 @@ export function LatencyChart({ series }: { series: LatencySeries }) {
     allowDataOverflow: true,
     ticks,
     tickFormatter: clockTime,
+    // Room for the next forecast's marker at the right edge.
+    padding: { left: 0, right: 10 },
   }
 
   return (
@@ -217,7 +219,8 @@ export function LatencyChart({ series }: { series: LatencySeries }) {
           responsive
           accessibilityLayer={false}
           data={model.rows}
-          margin={MARGIN}
+          // Room below the plot for the lowest tick label.
+          margin={{ ...MARGIN, bottom: 8 }}
           style={{ width: '100%', height: 260 }}
         >
           <CartesianGrid vertical={false} stroke="var(--viz-grid)" />
@@ -227,6 +230,7 @@ export function LatencyChart({ series }: { series: LatencySeries }) {
             domain={[0, model.cap]}
             allowDataOverflow
             ticks={model.ticks}
+            interval={0}
             width={AXIS_WIDTH}
             tickFormatter={(v: number) => formatMs(v)}
             stroke="var(--viz-axis)"

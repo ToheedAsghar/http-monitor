@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { ChecksTable } from './ChecksTable'
+import { LatencyPanel } from './LatencyPanel'
 import type { Connection } from './live-checks'
 import { RetryNotice } from './RetryNotice'
 import { useChecks } from './use-checks'
@@ -41,6 +42,7 @@ export function App() {
         <h1>HTTP Monitor</h1>
         <p>A scheduled check of one endpoint, every five minutes.</p>
       </header>
+      <LatencyPanel />
       <section aria-labelledby="history-heading">
         <h2 id="history-heading" ref={heading} tabIndex={-1}>
           Check history

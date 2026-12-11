@@ -307,6 +307,29 @@ button {
   font-size: 0.875rem;
 }
 
+.muted {
+  margin: 0 0 0.75rem;
+  color: var(--color-muted);
+}
+
+.alert-list {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.alert-list > ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.alert-list li + li {
+  margin-top: 0.5rem;
+}
+
+.alert-list ul ul {
+  padding-left: 1.25rem;
+}
+
 .latency-table {
   margin-top: 0.75rem;
 }
