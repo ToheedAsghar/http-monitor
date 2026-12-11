@@ -204,7 +204,7 @@ The Cloudflare Vite plugin is pinned to 1.x for this `wrangler.jsonc` workflow. 
 
 ### Manual deployment
 
-This is how the first deployment was made. From a clean checkout of the commit to release:
+The first deployment was made manually with Wrangler. To deploy manually, run this from a clean checkout of the commit to release:
 
 ```sh
 npm ci
