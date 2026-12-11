@@ -339,7 +339,14 @@ The **monitoring service** is the core component selected for comprehensive test
 | **Latency analysis**               | Baseline windows and warm-up, equal timestamps, the forecast and band, alert rules and margins, the forecast comparison, the latency route, its query plan and row cap, the demo series, and scheduled alert logs.                                                             |
 | **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, expired and deleted checks, loading, empty and error states, focus, and the latency chart, its scale, markers, data table and live refresh. |
 
-`npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold.
+`npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold. On 2026-12-11, at `b8792a2` (the source is unchanged since), the monitor had 100% line and branch coverage, and the whole project 98.7% of lines and 93.0% of branches, across 422 tests. CI writes the current figures to each run's job summary.
+
+Some tests inject failures on purpose, so a passing run prints a few error lines from `workerd`. These are expected:
+
+- `Uncaught (in promise) … injected: SQLITE_CONSTRAINT`, from the test in [`tests/worker/retention-recovery.test.ts`](tests/worker/retention-recovery.test.ts) that makes cleanup fail partway and checks that saving and broadcasting continue.
+- `disconnected: other end of WebSocketPipe was destroyed`, from the tests in [`tests/worker/latency-alerts.test.ts`](tests/worker/latency-alerts.test.ts) and [`tests/worker/retention-recovery.test.ts`](tests/worker/retention-recovery.test.ts) that close their live socket as they finish, without waiting for the close handshake.
+
+The run passes when Vitest reports every test passed and the coverage gate holds.
 
 The GitHub Actions [quality job](.github/workflows/ci.yml) runs on pull requests and on pushes to `main`. It installs the locked dependencies, lints, checks formatting, generates Worker types, typechecks, tests with coverage, builds and validates the bundle with `wrangler deploy --dry-run`. The coverage table goes to the job summary and the HTML report is uploaded as an artifact. [Cloudflare Vitest coverage compatibility](https://developers.cloudflare.com/workers/testing/vitest-integration/known-issues/)
 
@@ -351,7 +358,26 @@ Run these against a local server. What has been checked on the live URL is liste
 2. **Details.** Tab to a row’s **Details** button, press Enter, and Tab into the request and response.
 3. **Disconnect and catch-up in the browser.** In Chrome DevTools, set the Network panel to **Offline**. Within about 40 seconds the dashboard shows that it is reconnecting, with its rows still visible. Invoke the handler a few times, then switch Offline off. Each new check appears exactly once.
 4. **Server restart.** Run `npm run build` and `npm run preview`, and open the printed URL (the scheduled handler is at the same path on that port). Stop the server, start it again, and invoke the handler right away. The open page reconnects and shows every check once. Use `preview` here, because the dev server reloads the page after a restart.
-5. **More than one catch-up page.** Invoke the handler more than 50 times while offline, preferably with `TARGET_URL` pointing at a local server to spare the public one.
+5. **More than one catch-up page.** A page holds 50 checks, so save more than 50 while the browser is offline. Point the checker at a local server first, to spare the public one. Any HTTP response is saved, but a 2xx response gives `success` rows. For example, save this as `echo.mjs` outside the project and run it with `node echo.mjs`:
+
+   ```js
+   import { createServer } from 'node:http'
+   createServer((req, res) => {
+     req.resume()
+     req.on('end', () => {
+       res.writeHead(200, { 'content-type': 'application/json' })
+       res.end('{"ok":true}')
+     })
+   }).listen(8099, '127.0.0.1')
+   ```
+
+   Set `TARGET_URL=http://127.0.0.1:8099/anything` in `.dev.vars`, replacing any existing `TARGET_URL` line, and restart `npm run dev`. A local target is fine here, because this history stays on your machine. The deployed target must still be public. Set the browser offline as in step 3, and wait until the dashboard shows that it is reconnecting. Then run:
+
+   ```sh
+   for i in $(seq 55); do curl -s -o /dev/null 'http://localhost:5173/cdn-cgi/local/scheduled?format=json'; done
+   ```
+
+   Switch Offline off. Catch-up reads two pages (50 + 5), and each of the 55 checks appears exactly once. Restore the previous `TARGET_URL` afterwards. Rows for the local target stay in the local history until `.wrangler/` is deleted.
 
 ## Deployment
 
