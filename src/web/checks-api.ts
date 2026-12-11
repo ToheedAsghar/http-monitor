@@ -4,6 +4,9 @@ const REQUEST_TIMEOUT_MS = 15_000
 
 export type PageParams = { before?: string; after?: string }
 
+// The API has no such record, so asking again will not help.
+export class NotFoundError extends Error {}
+
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   // A hung request must fail, or catch-up would never be retried.
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
@@ -13,9 +16,11 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     })
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as ApiError | null
-      throw new Error(
-        body?.error?.message ?? `Request failed with status ${response.status}`,
-      )
+      const message =
+        body?.error?.message ?? `Request failed with status ${response.status}`
+      throw response.status === 404
+        ? new NotFoundError(message)
+        : new Error(message)
     }
     return (await response.json()) as T
   } catch (error) {
