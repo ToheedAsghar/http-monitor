@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { ApiError, CheckCreated } from '../../shared/checks'
-import { loggableUrl } from '../loggable-url'
 import { safeName, type CheckResult } from '../monitor/check'
+import { publicUrl } from '../public-url'
 import { applyMigrations } from './migrations'
 import {
   getCheck,
@@ -77,7 +77,7 @@ export class MonitorObject extends DurableObject<Env> {
         event: 'live.delivery_failed',
         errorCategory: 'delivery',
         checkId: saved.id,
-        targetUrl: loggableUrl(saved.targetUrl),
+        targetUrl: publicUrl(saved.targetUrl),
         errorName: safeName(error),
       })
 

@@ -1,5 +1,6 @@
 import type { CheckDetail, CheckList, CheckSummary } from '../../shared/checks'
 import type { CheckResult } from '../monitor/check'
+import { publicUrl } from '../public-url'
 import { encodeCursor } from './cursor'
 
 export type SavedCheck = CheckResult & { id: number }
@@ -46,9 +47,6 @@ export type ListChecksParams = {
   // At most one of these is set. They hold saved IDs, exclusive.
   beforeId?: number
   afterId?: number
-  // `fromMs` is inclusive and `toMs` exclusive, on check time.
-  fromMs?: number
-  toMs?: number
 }
 
 type SummaryRow = {
@@ -67,7 +65,9 @@ function toSummary(row: SummaryRow): CheckSummary {
   return {
     id: String(row.id),
     cursor: encodeCursor(row.id),
-    targetUrl: row.target_url,
+    // Redacted on the way out, which also covers rows saved before the
+    // configuration refused such URLs.
+    targetUrl: publicUrl(row.target_url) ?? '',
     checkedAt: new Date(row.checked_at_ms).toISOString(),
     statusCode: row.status_code,
     durationMs: row.duration_ms,
@@ -77,22 +77,17 @@ function toSummary(row: SummaryRow): CheckSummary {
 
 export function listChecks(
   sql: SqlStorage,
-  { limit, beforeId, afterId, fromMs, toMs }: ListChecksParams,
+  { limit, beforeId, afterId }: ListChecksParams,
 ): CheckList {
-  const conditions: string[] = []
-  const values: number[] = []
-  // Only these fixed fragments enter the SQL text. Values are bound.
-  for (const [condition, value] of [
-    ['id < ?', beforeId],
-    ['id > ?', afterId],
-    ['checked_at_ms >= ?', fromMs],
-    ['checked_at_ms < ?', toMs],
-  ] as const) {
-    if (value === undefined) continue
-    conditions.push(condition)
-    values.push(value)
-  }
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  // Only these fixed fragments enter the SQL text. Values are bound. Both walk
+  // the primary key, so a page reads no more
+  // rows than its limit and the one that shows whether more exist.
+  const [where, values] =
+    afterId !== undefined
+      ? ['WHERE id > ?', [afterId]]
+      : beforeId !== undefined
+        ? ['WHERE id < ?', [beforeId]]
+        : ['', []]
   const direction = afterId === undefined ? 'DESC' : 'ASC'
 
   // One extra row shows whether another page exists.

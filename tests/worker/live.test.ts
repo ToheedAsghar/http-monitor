@@ -7,7 +7,7 @@ import type { CheckResult } from '../../src/worker/monitor/check'
 import { getMonitor } from '../../src/worker/storage/monitor-object'
 
 const result: CheckResult = {
-  targetUrl: 'https://target.test/anything?token=hunter2',
+  targetUrl: 'https://admin:hunter2@target.test/anything?token=hunter2#hunter2',
   checkedAtMs: Date.UTC(2026, 0, 2, 12),
   durationMs: 43,
   statusCode: 200,
@@ -122,6 +122,7 @@ describe('live events', () => {
     const received = await event(client)
     const list = await (await request('/api/v1/checks')).json<CheckList>()
     expect(received).toEqual({ type: 'check.created', data: list.items[0] })
+    expect(received.data.targetUrl).toBe('https://target.test/anything')
     expect(Object.keys(received.data).sort()).toEqual([
       'checkedAt',
       'cursor',
