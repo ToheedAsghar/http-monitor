@@ -108,6 +108,7 @@ describe('GET /api/v1/latency', () => {
       snapshotAt: '2026-01-03T12:00:00.000Z',
       viewStart: '2026-01-02T12:00:00.000Z',
       targetUrl: TARGET,
+      demo: false,
       partialHistory: true,
       points: [],
       nextForecast: null,
@@ -474,6 +475,127 @@ describe('GET /api/v1/latency', () => {
 
       expect(response.status).toBe(500)
       expect(await response.text()).not.toContain('hunter2')
+    })
+  })
+})
+
+describe('GET /api/v1/latency?demo=spike', () => {
+  // No storage at all: any use of the binding throws.
+  const noStorage = {
+    ...testEnv,
+    MONITOR: {
+      getByName: () => {
+        throw new Error('storage used by the demo')
+      },
+    },
+  } as unknown as Env
+
+  const demo = async (query = '?demo=spike', bindings = noStorage) => {
+    const response = await worker.fetch(
+      new Request(`https://monitor.test/api/v1/latency${query}`),
+      bindings,
+    )
+    return { status: response.status, body: await response.json() }
+  }
+
+  const reasonsOf = (body: LatencySeries) =>
+    body.points.flatMap(({ alert }) => (alert ? [alert.reasons] : []))
+
+  it('serves a labelled synthetic series without storage or logs', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const { status, body } = await demo()
+
+    expect(status).toBe(200)
+    const series = body as LatencySeries
+    expect(series).toMatchObject({
+      demo: true,
+      snapshotAt: '2026-01-03T12:00:00.000Z',
+      viewStart: '2026-01-02T12:00:00.000Z',
+      targetUrl: 'https://demo.invalid/latency-spike',
+      partialHistory: false,
+      nextForecast: { at: '2026-01-03T12:05:00.000Z' },
+    })
+    expect(series.nextForecast?.lower).not.toBeNull()
+    expect(log).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('fills the view every five minutes up to the boundary before the request', async () => {
+    vi.setSystemTime(NOW + 2 * MIN + 30_000)
+
+    const series = (await demo()).body as LatencySeries
+
+    expect(series.snapshotAt).toBe('2026-01-03T12:02:30.000Z')
+    expect(series.points.at(-1)?.checkedAt).toBe('2026-01-03T12:00:00.000Z')
+    expect(series.points[0].checkedAt).toBe('2026-01-02T12:05:00.000Z')
+    expect(series.points).toHaveLength(288)
+    // Every point has its baseline: the lookback is full.
+    expect(series.points.every(({ baseline }) => baseline.mean !== null)).toBe(
+      true,
+    )
+  })
+
+  it('holds a slow spike, a timeout, an HTTP 503, a fast point and recovery', async () => {
+    const series = (await demo()).body as LatencySeries
+
+    expect(reasonsOf(series)).toEqual([
+      ['above_mean', 'above_forecast'],
+      ['failure'],
+      ['failure'],
+    ])
+    const alerting = series.points.filter(({ alert }) => alert)
+    expect(
+      alerting.map(({ outcome, statusCode, durationMs }) => ({
+        outcome,
+        statusCode,
+        durationMs,
+      })),
+    ).toEqual([
+      { outcome: 'success', statusCode: 200, durationMs: 900 },
+      { outcome: 'timeout', statusCode: null, durationMs: 5000 },
+      { outcome: 'http_error', statusCode: 503, durationMs: 84 },
+    ])
+    const fast = series.points.filter((point) => point.fast)
+    expect(fast).toEqual([
+      expect.objectContaining({
+        outcome: 'success',
+        durationMs: 60,
+        alert: null,
+      }),
+    ])
+    // The checks after the last failure recover to normal successes.
+    const last = series.points.indexOf(alerting.at(-1)!)
+    const after = series.points.slice(last + 1)
+    expect(after.length).toBeGreaterThan(6)
+    expect(after.every(({ outcome }) => outcome === 'success')).toBe(true)
+  })
+
+  it('gives the same body for the same request time', async () => {
+    const first = await demo()
+    const second = await demo()
+
+    expect(second.body).toEqual(first.body)
+  })
+
+  it.each([
+    '?demo=',
+    '?demo=SPIKE',
+    '?demo=spike2',
+    '?demo=failure',
+    '?demo=spike&demo=other',
+  ])('refuses %s with a 400', async (query) => {
+    const { status, body } = await demo(query)
+
+    expect(status).toBe(400)
+    expect(body).toEqual({
+      error: {
+        code: 'invalid_request',
+        message: 'demo must be spike',
+      },
     })
   })
 })
