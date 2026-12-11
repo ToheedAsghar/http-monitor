@@ -83,6 +83,7 @@ const detail: CheckDetail = {
   responseContentType: 'text/html',
   responseSizeBytes: 70_000,
   responseTruncated: true,
+  responseBodyExpired: false,
   errorMessage: null,
 }
 

@@ -226,6 +226,7 @@ describe('GET /api/v1/checks/:id', () => {
       responseContentType: 'text/plain',
       responseSizeBytes: 5,
       responseTruncated: true,
+      responseBodyExpired: false,
       errorMessage: null,
     })
   })
