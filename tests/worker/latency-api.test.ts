@@ -10,6 +10,7 @@ import {
   insertCheck,
   LATENCY_ROWS_SQL,
   listLatencyRows,
+  PREVIOUS_LATENCY_ROW_SQL,
 } from '../../src/worker/storage/queries'
 
 const TARGET = 'https://target.test/anything'
@@ -19,6 +20,14 @@ const NOW = Date.UTC(2026, 0, 3, 12)
 const MIN = 60_000
 const HOUR = 60 * MIN
 const VIEW_START = NOW - 24 * HOUR
+
+// The subquery runs as a co-routine, so the outer query stops it at the first
+// check of the target.
+const PREVIOUS_PLAN = [
+  'CO-ROUTINE (subquery-1)',
+  'SEARCH checks USING INDEX checks_checked_at_idx (checked_at_ms<?)',
+  'SCAN (subquery-1)',
+]
 
 const success: CheckResult = {
   targetUrl: TARGET,
@@ -101,6 +110,7 @@ describe('GET /api/v1/latency', () => {
       targetUrl: TARGET,
       partialHistory: true,
       points: [],
+      nextForecast: null,
     })
   })
 
@@ -120,6 +130,9 @@ describe('GET /api/v1/latency', () => {
       outcome: 'timeout',
       statusCode: null,
       baseline: { sampleCount: 6, mean: null, standardDeviation: null },
+      forecast: null,
+      fast: false,
+      alert: { reasons: ['failure'] },
     })
     expect(body.points.at(-1)).toEqual({
       id: '8',
@@ -128,6 +141,22 @@ describe('GET /api/v1/latency', () => {
       outcome: 'success',
       statusCode: 200,
       baseline: READY,
+      // 10, then 0.3 x + 0.7 level through 20 to 60. No graded forecasts yet.
+      forecast: {
+        value: expect.closeTo(40.5883, 10),
+        lower: null,
+        upper: null,
+      },
+      fast: false,
+      alert: { reasons: ['above_mean'] },
+    })
+    // From the hour before 12:05: 20, then 0.3 x + 0.7 level through 30 to
+    // 60 and 300: 23, 28.1, 34.67, 42.269, 119.5883.
+    expect(body.nextForecast).toEqual({
+      at: '2026-01-03T12:05:00.000Z',
+      value: expect.closeTo(119.5883, 10),
+      lower: null,
+      upper: null,
     })
     expect(JSON.stringify(body)).not.toMatch(
       /private body|requestJson|responseBody|aborted/,
@@ -195,16 +224,136 @@ describe('GET /api/v1/latency', () => {
     expect(body.points[7].baseline).toEqual(READY)
   })
 
-  it('marks partial history when the oldest check is later than an hour before the view', async () => {
-    await seed([{ checkedAtMs: VIEW_START - HOUR + 1 }, { checkedAtMs: NOW }])
+  it('reports a failure with its status, even during warm-up', async () => {
+    await seed([
+      { ...timeout, checkedAtMs: NOW - 5 * MIN },
+      {
+        checkedAtMs: NOW,
+        durationMs: 80,
+        outcome: 'http_error',
+        statusCode: 503,
+      },
+    ])
 
-    expect((await series()).partialHistory).toBe(true)
+    const [timedOut, unavailable] = (await series()).points
+
+    expect(timedOut).toMatchObject({
+      outcome: 'timeout',
+      statusCode: null,
+      forecast: null,
+      alert: { reasons: ['failure'] },
+    })
+    expect(unavailable).toMatchObject({
+      outcome: 'http_error',
+      statusCode: 503,
+      forecast: null,
+      alert: { reasons: ['failure'] },
+    })
   })
 
-  it('has full history when the oldest check is exactly an hour before the view', async () => {
-    await seed([{ checkedAtMs: VIEW_START - HOUR }, { checkedAtMs: NOW }])
+  describe('partial history', () => {
+    const LOOKBACK_START = VIEW_START - 2 * HOUR
 
-    expect((await series()).partialHistory).toBe(false)
+    it('is false when the oldest check is exactly at the start of the lookback', async () => {
+      await seed([{ checkedAtMs: LOOKBACK_START }, { checkedAtMs: NOW }])
+
+      expect((await series()).partialHistory).toBe(false)
+    })
+
+    it('is true when the oldest check is later and none is saved before it', async () => {
+      await seed([{ checkedAtMs: LOOKBACK_START + 1 }, { checkedAtMs: NOW }])
+
+      expect((await series()).partialHistory).toBe(true)
+    })
+
+    it('is false when the target has a check before the lookback', async () => {
+      await seed([
+        { checkedAtMs: LOOKBACK_START - 3 * HOUR },
+        { checkedAtMs: LOOKBACK_START + 3 * MIN },
+        { checkedAtMs: NOW },
+      ])
+
+      expect((await series()).partialHistory).toBe(false)
+    })
+
+    it('is true when only another target has a check before the lookback', async () => {
+      await seed([
+        { checkedAtMs: LOOKBACK_START - 1, targetUrl: 'https://old.test/' },
+        { checkedAtMs: NOW },
+      ])
+
+      expect((await series()).partialHistory).toBe(true)
+    })
+
+    it('looks back over at most 400 checks before the lookback', async () => {
+      const earlier = (others: number) => [
+        { checkedAtMs: LOOKBACK_START - 1000 },
+        ...Array.from({ length: others }, (_, i) => ({
+          checkedAtMs: LOOKBACK_START - others + i,
+          targetUrl: 'https://old.test/',
+        })),
+        { checkedAtMs: NOW },
+      ]
+
+      await seed(earlier(399))
+      expect((await series()).partialHistory).toBe(false)
+
+      await reset()
+      await seed(earlier(400))
+      expect((await series()).partialHistory).toBe(true)
+    })
+
+    it('counts a check before the lookback as observed history', async () => {
+      await seed([
+        { ...timeout, checkedAtMs: VIEW_START - 3 * HOUR },
+        // The oldest check read is only 59 minutes before the view.
+        ...successes(VIEW_START, [
+          [-59, 10],
+          [-49, 20],
+          [-39, 30],
+          [-29, 40],
+          [-19, 50],
+          [-9, 60],
+        ]),
+        { checkedAtMs: VIEW_START },
+      ])
+
+      const [point] = (await series()).points
+
+      expect(point.baseline).toEqual(READY)
+    })
+  })
+
+  describe('next forecast', () => {
+    // Every five minutes for two hours up to the snapshot, all 100 ms.
+    const steady = () =>
+      Array.from({ length: 25 }, (_, i) => ({
+        checkedAtMs: NOW - (24 - i) * 5 * MIN,
+        durationMs: 100,
+      }))
+
+    it.each([
+      ['on a boundary', 0],
+      ['between boundaries', 2.5 * MIN],
+      ['just before a boundary', 5 * MIN - 1],
+    ])('is for the next five-minute boundary %s', async (_, offsetMs) => {
+      await seed(steady())
+      vi.setSystemTime(NOW + offsetMs)
+
+      expect((await series()).nextForecast).toEqual({
+        at: '2026-01-03T12:05:00.000Z',
+        value: 100,
+        lower: 100,
+        upper: 100,
+      })
+    })
+
+    it('is null while the hour before the boundary has too few successes', async () => {
+      // From 11:05, only 11:05 to 11:25 remain.
+      await seed(steady().slice(0, 18))
+
+      expect((await series()).nextForecast).toBeNull()
+    })
   })
 
   describe('row cap', () => {
@@ -249,6 +398,26 @@ describe('GET /api/v1/latency', () => {
       expect(body.points[0].id).toBe('2')
       expect(body.points.at(-1)!.id).toBe('401')
       expect(body.partialHistory).toBe(true)
+    })
+
+    it('does not count earlier history across checks the cap dropped', async () => {
+      await seed([
+        { checkedAtMs: VIEW_START - 3 * HOUR },
+        ...Array.from({ length: 401 }, (_, i) => ({
+          checkedAtMs: NOW - (400 - i) * MIN,
+        })),
+      ])
+
+      const { points } = await series()
+
+      // The oldest kept check is the start of observed history, so the
+      // checks in the hour after it warm up even with many samples.
+      expect(points[10].baseline).toEqual({
+        sampleCount: 10,
+        mean: null,
+        standardDeviation: null,
+      })
+      expect(points[60].baseline.mean).toBe(40)
     })
   })
 
@@ -319,52 +488,90 @@ describe('latency read cost', () => {
     limit: 400,
   }
 
+  const planOf = (sql: SqlStorage, query: string, ...values: unknown[]) =>
+    sql
+      .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...values)
+      .toArray()
+      .map((row) => row.detail)
+
   it('walks the time index without a sort', async () => {
     await runInDurableObject(getMonitor(env), (_, { storage }) => {
-      const plan = storage.sql
-        .exec<{ detail: string }>(
-          `EXPLAIN QUERY PLAN ${LATENCY_ROWS_SQL}`,
+      expect(
+        planOf(
+          storage.sql,
+          LATENCY_ROWS_SQL,
           params.fromMs,
           params.toMs,
           params.targetUrl,
           params.limit + 1,
-        )
-        .toArray()
-        .map((row) => row.detail)
-
-      expect(plan).toEqual([
+        ),
+      ).toEqual([
         'SEARCH checks USING INDEX checks_checked_at_idx (checked_at_ms>? AND checked_at_ms<?)',
       ])
+      expect(
+        planOf(
+          storage.sql,
+          PREVIOUS_LATENCY_ROW_SQL,
+          params.fromMs,
+          params.limit,
+          params.targetUrl,
+        ),
+      ).toEqual(PREVIOUS_PLAN)
     })
   })
 
+  // Counts the rows each statement scanned.
+  function readCost(
+    storage: DurableObjectStorage,
+    seedRows: (insert: (row: Partial<CheckResult>) => void) => void,
+  ) {
+    seedRows((row) => insertCheck(storage.sql, { ...success, ...row }))
+    const reads: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
+    const counting = {
+      exec: (query: string, ...values: unknown[]) => {
+        const result = storage.sql.exec(query, ...values)
+        reads.push(result)
+        return result
+      },
+    } as unknown as SqlStorage
+    const result = listLatencyRows(counting, params)
+    return { result, rowsRead: reads.map((read) => read.rowsRead) }
+  }
+
   it('reads only rows inside the time bounds and the cap', async () => {
     await runInDurableObject(getMonitor(env), (_, { storage }) => {
-      // 2000 rows before the lookback, 500 inside it.
-      for (let i = 0; i < 2000; i++) {
-        insertCheck(storage.sql, {
-          ...success,
-          checkedAtMs: params.fromMs - 1 - i,
-        })
-      }
-      for (let i = 0; i < 500; i++) {
-        insertCheck(storage.sql, { ...success, checkedAtMs: NOW - i * MIN })
-      }
-      const reads: SqlStorageCursor<Record<string, SqlStorageValue>>[] = []
-      const counting = {
-        exec: (query: string, ...values: unknown[]) => {
-          const result = storage.sql.exec(query, ...values)
-          reads.push(result)
-          return result
-        },
-      } as unknown as SqlStorage
+      const { result, rowsRead } = readCost(storage, (insert) => {
+        // 2000 rows before the lookback, 500 inside it.
+        for (let i = 0; i < 2000; i++) {
+          insert({ checkedAtMs: params.fromMs - 1 - i })
+        }
+        for (let i = 0; i < 500; i++) insert({ checkedAtMs: NOW - i * MIN })
+      })
 
-      const { rows, capped } = listLatencyRows(counting, params)
+      expect(result.rows).toHaveLength(400)
+      expect(result.capped).toBe(true)
+      expect(result.previousMs).toBe(params.fromMs - 1)
+      // The range, then the one check just before it.
+      expect(rowsRead).toHaveLength(2)
+      expect(rowsRead[0]).toBeLessThanOrEqual(401)
+      expect(rowsRead[1]).toBeLessThanOrEqual(1)
+    })
+  })
 
-      expect(rows).toHaveLength(400)
-      expect(capped).toBe(true)
-      expect(reads).toHaveLength(1)
-      expect(reads[0].rowsRead).toBeLessThanOrEqual(401)
+  it('stops looking for an earlier check after 400 checks of other targets', async () => {
+    await runInDurableObject(getMonitor(env), (_, { storage }) => {
+      const { result, rowsRead } = readCost(storage, (insert) => {
+        insert({ checkedAtMs: params.fromMs - 5000 })
+        for (let i = 0; i < 2000; i++) {
+          insert({
+            checkedAtMs: params.fromMs - 1 - i,
+            targetUrl: 'https://old.test/',
+          })
+        }
+      })
+
+      expect(result).toEqual({ rows: [], capped: false, previousMs: null })
+      expect(rowsRead[1]).toBeLessThanOrEqual(400)
     })
   })
 })

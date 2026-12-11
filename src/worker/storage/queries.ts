@@ -167,12 +167,31 @@ export const LATENCY_ROWS_SQL = `
   WHERE checked_at_ms BETWEEN ? AND ? AND target_url = ?
   ORDER BY checked_at_ms DESC, id DESC LIMIT ?`
 
-// Oldest first. `capped` is true when more rows matched than the limit, and
-// only the newest `limit` of them are returned.
+// The newest check of the target before the range, looking back over at most
+// `limit` saved checks of any target so that the read stays bounded after the
+// target changes. The time index serves the inner scan.
+export const PREVIOUS_LATENCY_ROW_SQL = `
+  SELECT checked_at_ms FROM (
+    SELECT checked_at_ms, target_url FROM checks WHERE checked_at_ms < ?
+    ORDER BY checked_at_ms DESC LIMIT ?
+  ) WHERE target_url = ? LIMIT 1`
+
+export type LatencyRows = {
+  // Oldest first.
+  rows: LatencyRow[]
+  // True when more rows matched than the limit. Only the newest `limit` of
+  // them are returned.
+  capped: boolean
+  // The time of the target's newest check before `fromMs`, or null when none
+  // is found within `limit` checks before it. Shows whether the target's
+  // history reaches back past the range.
+  previousMs: number | null
+}
+
 export function listLatencyRows(
   sql: SqlStorage,
   { targetUrl, fromMs, toMs, limit }: ListLatencyRowsParams,
-): { rows: LatencyRow[]; capped: boolean } {
+): LatencyRows {
   // One extra row shows whether the limit dropped any.
   const rows = sql
     .exec<Omit<SummaryRow, 'target_url'>>(
@@ -182,6 +201,11 @@ export function listLatencyRows(
       targetUrl,
       limit + 1,
     )
+    .toArray()
+  const [previous] = sql
+    .exec<{
+      checked_at_ms: number
+    }>(PREVIOUS_LATENCY_ROW_SQL, fromMs, limit, targetUrl)
     .toArray()
   return {
     rows: rows
@@ -195,5 +219,6 @@ export function listLatencyRows(
         outcome: row.outcome,
       })),
     capped: rows.length > limit,
+    previousMs: previous?.checked_at_ms ?? null,
   }
 }
