@@ -34,13 +34,13 @@ export const MIGRATIONS: readonly Migration[] = [
     `,
   },
   {
-    // Only adds, so that a reverted release can still read and insert.
+    // Only adds a column, so that a reverted release can still read and insert.
+    // Do not build an index over existing rows here: once the table is a few
+    // megabytes `workerd` fails it with `SQLITE_CANTOPEN`.
     version: 2,
     sql: `
       ALTER TABLE checks ADD COLUMN response_body_expired INTEGER NOT NULL
           DEFAULT 0 CHECK (response_body_expired IN (0, 1));
-      CREATE INDEX checks_unexpired_body_idx ON checks (checked_at_ms)
-          WHERE response_body IS NOT NULL;
     `,
   },
 ]

@@ -11,6 +11,7 @@ import {
   type ListChecksParams,
   type SavedCheck,
 } from './queries'
+import { applyRetention } from './retention'
 
 // Anyone may connect, so this bounds what one broadcast has to do.
 const MAX_LIVE_SOCKETS = 100
@@ -106,6 +107,10 @@ export class MonitorObject extends DurableObject<Env> {
 
   getCheck(id: number) {
     return getCheck(this.ctx.storage.sql, id)
+  }
+
+  applyRetention(nowMs: number) {
+    return applyRetention(this.ctx.storage, nowMs)
   }
 }
 

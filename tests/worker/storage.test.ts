@@ -36,11 +36,7 @@ describe('migrations', () => {
     await runInDurableObject(objectNamed('fresh'), (_, { storage }) => {
       expect(appliedVersions(storage.sql)).toEqual([1, 2])
       expect(schemaNames(storage.sql)).toEqual(
-        expect.arrayContaining([
-          'checks',
-          'checks_checked_at_idx',
-          'checks_unexpired_body_idx',
-        ]),
+        expect.arrayContaining(['checks', 'checks_checked_at_idx']),
       )
       expect(
         storage.sql
@@ -69,6 +65,29 @@ describe('migrations', () => {
       expect(() => applyMigrations(storage, [...MIGRATIONS, broken])).toThrow()
       expect(appliedVersions(storage.sql)).toEqual([1, 2])
       expect(schemaNames(storage.sql)).not.toContain('half_done')
+    })
+  })
+
+  it('upgrades a table holding 90 days of checks', async () => {
+    await runInDurableObject(objectNamed('large-upgrade'), (_, { storage }) => {
+      storage.sql.exec('DROP TABLE checks; DROP TABLE _sql_schema_migrations')
+      applyMigrations(storage, MIGRATIONS.slice(0, 1))
+      storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (
+           SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25920
+         )
+         INSERT INTO checks (
+           target_url, checked_at_ms, duration_ms, status_code, outcome,
+           request_json, response_body
+         )
+         SELECT 'https://target.test/', i, 1, 200, 'success', '{}',
+           printf('%.*c', 1000, 'a')
+         FROM n`,
+      )
+
+      applyMigrations(storage)
+
+      expect(appliedVersions(storage.sql)).toEqual([1, 2])
     })
   })
 
