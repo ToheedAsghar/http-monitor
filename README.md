@@ -139,7 +139,7 @@ References [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/
 
 - **Polling** is the simplest option, but every poll is a request to the Durable Object even when nothing changed, and a new check waits up to one poll interval to appear. With one check every five minutes, almost every poll would return nothing.
 - **Server-sent events (SSE)** fit one-way updates. Durable Objects, though, can [hibernate](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) only as WebSocket servers. An SSE stream is an open response, so the object would stay in memory, and be billed for its duration, for as long as a dashboard is open.
-- **Hibernating WebSockets** keep idle dashboards connected without keeping the object in memory, and deliver a saved check at once. The socket only carries notifications. REST stays the source for history, details and catch-up, so an event lost with a broken socket is recovered by the catch-up after the heartbeat replaces it.
+- **Hibernating WebSockets** keep idle dashboards connected without keeping the object in memory, and deliver a saved check at once. The socket only carries notifications. REST stays the source for history, details and catch-up, so an event lost with a broken socket is recovered by the catch-up when the socket is replaced, on its close event or when the heartbeat finds it unresponsive.
 
 ## REST and WebSocket contract
 
@@ -216,7 +216,7 @@ Each check has at most one alert, with one or more reasons:
 
 A success below the lower band is marked **fast**. It is shown, but it is not an alert. The rules use the measured duration, never a value capped for display.
 
-**Why 3 standard deviations and 50 ms.** Three standard deviations is a conventional threshold for an outlier and was not tuned on this data. If latency were normally distributed, about 0.13% of successes would exceed it. Latency has a long right tail and the hourly sample is small, so the real rate is higher. The 0.13% applies to `above_mean` only; `above_forecast` uses the band of 2 × RMSE. Separately, a quiet hour can give a very small deviation or forecast error, so both slow rules also require at least 50 ms above the mean or the forecast.
+**Why 3 standard deviations and 50 ms.** Three standard deviations is a conventional threshold for an outlier and was not tuned on this data. If latency were normally distributed, about 0.13% of successes would exceed it. Latency has a long right tail and the hourly sample is small, so the real rate is higher. The 0.13% applies to `above_mean` only; `above_forecast` uses the upper band, forecast + 2 × RMSE. Separately, a quiet hour can give a very small deviation or forecast error, so both slow rules also require at least 50 ms above the mean or the forecast.
 
 The dashboard derives alerts from the current rules each time it reads the series. Changing a threshold therefore changes the markers of past checks too. The logs below record the rules that were active when each check ran.
 
