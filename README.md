@@ -221,7 +221,7 @@ The `deploy` job in [the workflow](.github/workflows/ci.yml) runs only for a pus
 - It needs two repository secrets, added under **Settings > Secrets and variables > Actions**: `CLOUDFLARE_API_TOKEN`, an API token allowed to deploy Workers (Cloudflare’s “Edit Cloudflare Workers” template), and `CLOUDFLARE_ACCOUNT_ID`.
 - If either secret is missing, the job fails and names it. Nothing is deployed. After adding the secrets, use **Re-run failed jobs**. The build output is kept for 30 days.
 - Just before deploying, it checks that its commit is still the head of `main`. A superseded commit is skipped with a notice and the job succeeds. If the head cannot be read, the job fails without deploying.
-- One production deploy runs at a time, and a running one is not canceled.
+- One production deploy runs at a time, and a running one is not canceled. GitHub keeps only one pending deploy per concurrency group, so with several overlapping runs the deploy for the head of `main` can be canceled; to recover, use **Re-run** on that run’s deploy job.
 
 To undo a release, revert the commit on `main`, so the reverted code is tested and deployed in the same way. Saved checks stay in the Durable Object, and SQL migrations are not reversed.
 
