@@ -3,14 +3,12 @@ import {
   ALPHA,
   analyzeLatency,
   BAND_RMSE_MULTIPLIER,
-  evaluateLatest,
   forecastAt,
   MEAN_ALERT_DEVIATIONS,
   MIN_ALERT_DIFFERENCE_MS,
   MIN_BASELINE_SAMPLES,
   MIN_FORECAST_ERRORS,
   type LatencySample,
-  type LatencyStep,
 } from '../../src/worker/analytics/latency'
 
 const T = Date.UTC(2026, 0, 2, 12)
@@ -211,7 +209,7 @@ const every5 = (durations: number[]) =>
   durations.map((d, i) => sample((i - durations.length) * 5, d))
 const flat = (count: number, durationMs = 100) =>
   every5(Array<number>(count).fill(durationMs))
-const latest = (samples: LatencySample[]) => evaluateLatest(samples)!
+const latest = (samples: LatencySample[]) => analyzeLatency(samples).at(-1)!
 
 describe('analyzeLatency forecast', () => {
   it('exports the documented constants', () => {
@@ -457,8 +455,8 @@ describe('known earlier history', () => {
   it('counts an earlier saved check that is not among the samples', () => {
     expect(latest(samples()).baseline.mean).toBeNull()
     expect(
-      evaluateLatest(samples(), { historyStartMs: T - 3 * 60 * MIN })!.baseline
-        .mean,
+      analyzeLatency(samples(), { historyStartMs: T - 3 * 60 * MIN }).at(-1)!
+        .baseline.mean,
     ).toBe(35)
   })
 
@@ -470,22 +468,6 @@ describe('known earlier history', () => {
     expect(
       forecastAt(steps, T, { historyStartMs: T - 3 * 60 * MIN }),
     ).not.toBeNull()
-  })
-})
-
-describe('evaluateLatest', () => {
-  it('returns null without samples', () => {
-    expect(evaluateLatest([])).toBeNull()
-  })
-
-  it('returns the step of the newest sample by time, then ID', () => {
-    const newest = sample(0, 400)
-    const samples: LatencySample[] = [newest, ...flat(24)]
-    const step: LatencyStep<LatencySample> = evaluateLatest(samples)!
-
-    expect(step.sample).toBe(newest)
-    expect(step).toEqual(analyzeLatency(samples).at(-1))
-    expect(step.alert).toEqual({ reasons: ['above_mean', 'above_forecast'] })
   })
 })
 

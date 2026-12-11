@@ -112,16 +112,6 @@ export function forecastAt(
   return estimate(window, historyStartMs <= fromMs).forecast
 }
 
-// The step of the newest sample, as `analyzeLatency` gives it, or null when
-// there are no samples. Judges a check just saved against the checks saved
-// before it.
-export function evaluateLatest<T extends LatencySample>(
-  samples: readonly T[],
-  options: AnalyzeOptions = {},
-): LatencyStep<T> | null {
-  return analyzeLatency(samples, options).at(-1) ?? null
-}
-
 // The baseline and forecast from the steps in one window.
 function estimate(
   window: readonly LatencyStep<LatencySample>[],

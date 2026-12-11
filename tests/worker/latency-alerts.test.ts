@@ -6,7 +6,6 @@ import {
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CheckCreated } from '../../src/shared/checks'
-import { evaluateLatest } from '../../src/worker/analytics/latency'
 import worker from '../../src/worker/index'
 import type { CheckResult } from '../../src/worker/monitor/check'
 import { getMonitor } from '../../src/worker/storage/monitor-object'
@@ -97,17 +96,6 @@ const alerts = () =>
 const logged = () =>
   JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])
 
-// The scheduled check's step, as the analyzer gives it from what is saved.
-const savedStep = async () => {
-  const { rows } = await getMonitor(env).listLatencyRows({
-    targetUrl: TARGET,
-    fromMs: NOW - 2 * 60 * MIN,
-    toMs: NOW,
-    limit: 100,
-  })
-  return evaluateLatest(rows)!
-}
-
 describe('scheduled latency alerts', () => {
   it('alerts on a timeout during warm-up', async () => {
     fetch.mockReturnValue(new Promise<Response>(() => {}))
@@ -156,9 +144,6 @@ describe('scheduled latency alerts', () => {
 
     await invoke()
 
-    const step = await savedStep()
-    expect(step.sample.id).toBe(25)
-    expect(step.forecast?.upper).not.toBeNull()
     expect(alerts()).toEqual([
       {
         event: 'latency.alert',
@@ -172,9 +157,16 @@ describe('scheduled latency alerts', () => {
         baseline: {
           sampleCount: 12,
           mean: 35,
-          standardDeviation: step.baseline.standardDeviation,
+          // Twelve readings each differ from the mean by 5 ms.
+          standardDeviation: Math.sqrt(300 / 11),
         },
-        forecast: step.forecast,
+        forecast: {
+          // The alternating readings yield a 35.8009 ms forecast and
+          // a 5.8009 ms error on each earlier forecast.
+          value: expect.closeTo(35.8009, 4),
+          lower: expect.closeTo(24.1991, 4),
+          upper: expect.closeTo(47.4028, 4),
+        },
       },
     ])
     expect(logged()).not.toContain('private body')
@@ -187,7 +179,10 @@ describe('scheduled latency alerts', () => {
 
     await invoke()
 
-    expect((await savedStep()).alert).toBeNull()
+    expect(await getMonitor(env).getCheck(25)).toMatchObject({
+      outcome: 'success',
+      durationMs: 36,
+    })
     expect(warn).not.toHaveBeenCalled()
     expect(error).not.toHaveBeenCalled()
   })
@@ -199,10 +194,12 @@ describe('scheduled latency alerts', () => {
 
     await invoke()
 
-    const step = await savedStep()
-    expect(step.fast).toBe(true)
-    expect(step.alert).toBeNull()
+    expect(await getMonitor(env).getCheck(25)).toMatchObject({
+      outcome: 'success',
+      durationMs: 1,
+    })
     expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
   })
 
   it('logs no alert when the save fails, and still fails and cleans up', async () => {
