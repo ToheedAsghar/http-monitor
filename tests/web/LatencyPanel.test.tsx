@@ -6,7 +6,16 @@ import type { LatencySeries } from '../../src/shared/latency'
 import { LatencyPanel } from '../../src/web/LatencyPanel'
 import { clockTime } from '../../src/web/latency-text'
 import type { Connection } from '../../src/web/live-checks'
-import { fast, point, series, spike, steady, timeout } from './latency-fixtures'
+import type { NewestCheck } from '../../src/web/use-latency'
+import {
+  fast,
+  point,
+  series,
+  SNAPSHOT_AT,
+  spike,
+  steady,
+  timeout,
+} from './latency-fixtures'
 
 type Reply = { status?: number; body: unknown }
 // Used up in order. The last reply repeats. A promise holds its response
@@ -41,10 +50,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-type Props = { newestCheckId: string | null; connection: Connection }
+type Props = { newestCheck: NewestCheck | null; connection: Connection }
 
 function renderPanel(
-  props: Props = { newestCheckId: null, connection: 'connecting' },
+  props: Props = { newestCheck: null, connection: 'connecting' },
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -64,9 +73,21 @@ function renderPanel(
   }
 }
 
-const live = (newestCheckId: string | null): Props => ({
-  newestCheckId,
+// The newest check in the history. By default it was saved at the
+// snapshot, so the first view should hold it.
+const newest = (id: string, checkedAt = SNAPSHOT_AT): NewestCheck => ({
+  id,
+  checkedAt,
+})
+
+const live = (id: string, checkedAt?: string): Props => ({
+  newestCheck: newest(id, checkedAt),
   connection: 'live',
+})
+
+const away = (id: string): Props => ({
+  newestCheck: newest(id),
+  connection: 'reconnecting',
 })
 
 function deferred() {
@@ -226,7 +247,7 @@ describe('live refresh', () => {
 
   it('refreshes once for a new check and announces only its alert', async () => {
     replies = [{ body: incident() }]
-    const { update } = renderPanel(live('a'))
+    const { update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
     expect(requests).toBe(1)
     // The alerts already in the first view are not news.
@@ -244,7 +265,7 @@ describe('live refresh', () => {
 
   it('ignores duplicate events and refreshes that bring no new alert', async () => {
     replies = [{ body: incident() }]
-    const { client, update } = renderPanel(live('a'))
+    const { client, update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
     replies = [{ body: later() }]
     await update(live('b'))
@@ -272,13 +293,13 @@ describe('live refresh', () => {
 
   it('waits for the catch-up after a disconnect, then refreshes once', async () => {
     replies = [{ body: incident() }]
-    const { update } = renderPanel(live('a'))
+    const { update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
 
     // Checks saved while disconnected arrive in catch-up pages.
-    await update({ newestCheckId: 'a', connection: 'reconnecting' })
-    await update({ newestCheckId: 'b', connection: 'reconnecting' })
-    await update({ newestCheckId: 'c', connection: 'reconnecting' })
+    await update(away('p0'))
+    await update(away('b'))
+    await update(away('c'))
     expect(requests).toBe(1)
 
     replies = [{ body: later() }]
@@ -290,11 +311,11 @@ describe('live refresh', () => {
 
   it('refreshes after a reconnect that missed nothing', async () => {
     replies = [{ body: incident() }]
-    const { update } = renderPanel(live('a'))
+    const { update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
 
-    await update({ newestCheckId: 'a', connection: 'reconnecting' })
-    await update(live('a'))
+    await update(away('p0'))
+    await update(live('p0'))
 
     await vi.waitFor(() => expect(requests).toBe(2))
   })
@@ -304,32 +325,70 @@ describe('live refresh', () => {
     const { update } = renderPanel()
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
 
-    await update(live('a'))
+    await update(live('p0'))
     expect(requests).toBe(1)
   })
 
   it('never lets an older response replace a newer one', async () => {
     const slow = deferred()
-    replies = [slow.promise, { body: later() }]
-    const { update } = renderPanel(live('a'))
-    expect(requests).toBe(1)
+    replies = [{ body: incident() }, slow.promise, { body: later() }]
+    const { update } = renderPanel(live('p0'))
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
 
-    // A save lands while the first request is still out.
+    // A save starts a refresh, and another save lands while it is out.
     await update(live('b'))
+    expect(requests).toBe(2)
+    await update(live('c'))
     await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(requests).toBe(3)
     const asOf = `as of ${clockTime(later().snapshotAt)}.`
     expect(screen.getByText(new RegExp(asOf))).toBeDefined()
 
-    // The first request answers last, with the older view.
+    // The first refresh answers last, with the older view.
     await act(async () => slow.resolve({ body: incident() }))
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(screen.getByText(new RegExp(asOf))).toBeDefined()
     expect(screen.getByRole('region', { name: /Alerts.*\(3\)/ })).toBeDefined()
   })
 
+  it('catches up a check saved after the first view was read', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel()
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    // The history's first sync finds a check the chart's view lacks.
+    replies = [{ body: later() }]
+    await update(live('p-1', later().snapshotAt))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(requests).toBe(2)
+  })
+
+  it('compares once the first view settles if it is still loading', async () => {
+    const slow = deferred()
+    replies = [slow.promise, { body: later() }]
+    renderPanel(live('p-1', later().snapshotAt))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(requests).toBe(1)
+
+    await act(async () => slow.resolve({ body: incident() }))
+    await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
+    expect(requests).toBe(2)
+  })
+
+  it('does not refresh for a newest check outside the view', async () => {
+    replies = [{ body: incident() }]
+    const { update } = renderPanel()
+    await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
+
+    // Older than the 24-hour view, for example after a target change.
+    await update(live('old', '2026-11-29T12:00:00.000Z'))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(requests).toBe(1)
+  })
+
   it('keeps a newer view when a refresh returns an older snapshot', async () => {
     replies = [{ body: later() }]
-    const { update } = renderPanel(live('a'))
+    const { update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(3\)/ })
 
     replies = [{ body: incident() }]
@@ -345,7 +404,7 @@ describe('live refresh', () => {
 
   it('keeps the last good chart when a refresh fails, and retries', async () => {
     replies = [{ body: incident() }]
-    const { update } = renderPanel(live('a'))
+    const { update } = renderPanel(live('p0'))
     await screen.findByRole('region', { name: /Alerts.*\(2\)/ })
 
     replies = [failure]

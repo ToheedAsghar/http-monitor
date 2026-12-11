@@ -42,10 +42,7 @@ export function App() {
         <h1>HTTP Monitor</h1>
         <p>A scheduled check of one endpoint, every five minutes.</p>
       </header>
-      <LatencyPanel
-        newestCheckId={checks[0]?.id ?? null}
-        connection={connection}
-      />
+      <LatencyPanel newestCheck={checks[0] ?? null} connection={connection} />
       <section aria-labelledby="history-heading">
         <h2 id="history-heading" ref={heading} tabIndex={-1}>
           Check history

@@ -2,8 +2,10 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
+  type UseQueryResult,
 } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import type { CheckSummary } from '../shared/checks'
 import type { LatencySeries } from '../shared/latency'
 import { fetchLatency } from './checks-api'
 import type { Connection } from './live-checks'
@@ -36,34 +38,55 @@ export async function refreshLatency(client: QueryClient) {
   await client.invalidateQueries({ queryKey: LATENCY_KEY })
 }
 
+export type NewestCheck = Pick<CheckSummary, 'id' | 'checkedAt'>
+
+// True when the newest saved check is missing from a snapshot that should
+// hold it: it was saved inside the view but after the snapshot was read.
+function behind(series: LatencySeries, newest: NewestCheck | null) {
+  if (!newest || series.points.some((point) => point.id === newest.id)) {
+    return false
+  }
+  return Date.parse(newest.checkedAt) >= Date.parse(series.viewStart)
+}
+
 // Refreshes the chart when the live connection delivers a check it has not
 // seen, and when it is live again after a reconnect and its catch-up.
-// `newestCheckId` is the newest check in the merged history, so a repeated
+// `newestCheck` is the newest check in the merged history, so a repeated
 // event or an older page leaves it unchanged.
 export function useLatencyRefresh(
-  newestCheckId: string | null,
+  newestCheck: NewestCheck | null,
   connection: Connection,
+  latency: Pick<UseQueryResult<LatencySeries>, 'data' | 'isError'>,
 ) {
   const client = useQueryClient()
   const seen = useRef<{
     connection: Connection
-    // Undefined until the connection is first live.
+    // Undefined until the connection is first live and the chart compared.
     newest: string | null | undefined
   }>({ connection, newest: undefined })
+  const newestId = newestCheck?.id ?? null
+  const { data, isError } = latency
 
   useEffect(() => {
     const previous = seen.current.connection
     seen.current.connection = connection
     // While catching up, rows arrive in pages. Refresh once it is done.
     if (connection !== 'live') return
-
-    const first = seen.current.newest === undefined
     const reconnected = previous === 'reconnecting'
-    const changed = !first && newestCheckId !== seen.current.newest
-    seen.current.newest = newestCheckId
-    // The chart's first request already covers the first connection.
+
+    if (seen.current.newest === undefined && !reconnected) {
+      // The chart's first request may have been read before a check that
+      // the history's first sync found. Compare once it has settled.
+      if (!data && !isError) return
+      seen.current.newest = newestId
+      if (data && behind(data, newestCheck)) void refreshLatency(client)
+      return
+    }
+
+    const changed = newestId !== seen.current.newest
+    seen.current.newest = newestId
     if (reconnected || changed) void refreshLatency(client)
-  }, [client, connection, newestCheckId])
+  }, [client, connection, newestId, newestCheck, data, isError])
 }
 
 function announcement(points: LatencySeries['points']): string {

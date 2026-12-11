@@ -8,6 +8,7 @@ import {
   useAlertAnnouncement,
   useLatency,
   useLatencyRefresh,
+  type NewestCheck,
 } from './use-latency'
 
 // Recharts is most of the bundle, so the history does not wait for it.
@@ -34,13 +35,13 @@ function statusText(series: LatencySeries | undefined, loading: boolean) {
 type Props = {
   // The newest check in the history, and the live connection's state, which
   // tell the chart when to refresh.
-  newestCheckId: string | null
+  newestCheck: NewestCheck | null
   connection: Connection
 }
 
-export function LatencyPanel({ newestCheckId, connection }: Props) {
+export function LatencyPanel({ newestCheck, connection }: Props) {
   const latency = useLatency()
-  useLatencyRefresh(newestCheckId, connection)
+  useLatencyRefresh(newestCheck, connection, latency)
   const heading = useRef<HTMLHeadingElement>(null)
   const { data, error, isError, isFetching, isPending, refetch } = latency
   const status = statusText(data, isPending)
