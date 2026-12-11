@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { runCheck, safeName, type CheckResult } from './monitor/check'
 import { parseMonitorConfig, type MonitorConfig } from './monitor/config'
+import { publicUrl } from './public-url'
 import { apiError, checks } from './routes/checks'
 import { getMonitor } from './storage/monitor-object'
 import type { SavedCheck } from './storage/queries'
@@ -23,18 +24,9 @@ app.onError((error, c) => {
   return c.json(apiError('internal_error', 'Something went wrong'), 500)
 })
 
-// Credentials and query strings may hold secrets, so logs carry neither.
-function loggableUrl(value: string): string | null {
-  if (!URL.canParse(value)) return null
-  const { protocol, origin, pathname } = new URL(value)
-  return protocol === 'http:' || protocol === 'https:'
-    ? origin + pathname
-    : null
-}
-
 // Errors are rethrown so the invocation is reported as failed.
 async function runScheduledCheck(env: Env): Promise<void> {
-  const targetUrl = loggableUrl(env.TARGET_URL)
+  const targetUrl = publicUrl(env.TARGET_URL)
 
   let config: MonitorConfig
   try {

@@ -33,10 +33,12 @@ The nonsecret defaults are in [`wrangler.jsonc`](wrangler.jsonc). To override th
 
 | Variable               | Default or source                                | Purpose                                                    |
 | ---------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| `TARGET_URL`           | `https://httpbin.org/anything`                   | Target for the scheduled JSON POST                         |
+| `TARGET_URL`           | `https://httpbin.org/anything`                   | Public target of the scheduled JSON POST, see below        |
 | `TIMEOUT_MS`           | `5000`                                           | Timeout for the request and body read                      |
 | `BODY_CAP_BYTES`       | `65536`                                          | Maximum stored response body size, 64 KiB; at most 1 MiB   |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions secret for the planned deploy job | Authorizes deployment to the designated Cloudflare account |
+
+**The target must be public.** Its URL is shown in the history, and so is the response, which an echoing service such as httpbin fills with details of the request. Point `TARGET_URL` only at a public endpoint, with no secret anywhere in the URL, the path included. A URL with credentials, a query string or a fragment is refused, and the check does not run. The checker sends no credentials of its own.
 
 ### Commands
 

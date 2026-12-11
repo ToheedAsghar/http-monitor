@@ -1,5 +1,6 @@
 import type { CheckDetail, CheckList, CheckSummary } from '../../shared/checks'
 import type { CheckResult } from '../monitor/check'
+import { publicUrl } from '../public-url'
 import { encodeCursor } from './cursor'
 
 export type SavedCheck = CheckResult & { id: number }
@@ -55,7 +56,9 @@ function toSummary(row: SummaryRow): CheckSummary {
   return {
     id: String(row.id),
     cursor: encodeCursor(row.id),
-    targetUrl: row.target_url,
+    // Redacted on the way out, which also covers rows saved before the
+    // configuration refused such URLs.
+    targetUrl: publicUrl(row.target_url) ?? '',
     checkedAt: new Date(row.checked_at_ms).toISOString(),
     statusCode: row.status_code,
     durationMs: row.duration_ms,

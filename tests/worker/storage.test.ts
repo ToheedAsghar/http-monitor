@@ -250,10 +250,8 @@ describe('checks constraints', () => {
 })
 
 describe('scheduled handler', () => {
-  const targetUrl = 'https://target.test/anything?token=hunter2'
+  const targetUrl = 'https://target.test/anything'
   const testEnv = { ...env, TARGET_URL: targetUrl } as unknown as Env
-  // The query string may carry a credential, so logs leave it out.
-  const loggedUrl = 'https://target.test/anything'
   const fetch = vi.fn<typeof globalThis.fetch>()
 
   const log = vi.fn()
@@ -302,7 +300,7 @@ describe('scheduled handler', () => {
       expect.objectContaining({
         event: 'check.saved',
         checkId: 1,
-        targetUrl: loggedUrl,
+        targetUrl,
         outcome: 'http_error',
         statusCode: 503,
       }),
@@ -329,11 +327,21 @@ describe('scheduled handler', () => {
   })
 
   it.each([
-    ['TIMEOUT_MS', { TIMEOUT_MS: 'soon' }, loggedUrl],
+    ['TIMEOUT_MS', { TIMEOUT_MS: 'soon' }, targetUrl],
     [
       'TARGET_URL with credentials',
       { TARGET_URL: 'https://admin:hunter2@target.test/anything' },
-      loggedUrl,
+      targetUrl,
+    ],
+    [
+      'TARGET_URL with a query string',
+      { TARGET_URL: 'https://target.test/anything?token=hunter2' },
+      targetUrl,
+    ],
+    [
+      'TARGET_URL with a fragment',
+      { TARGET_URL: 'https://target.test/anything#hunter2' },
+      targetUrl,
     ],
     ['an unparseable TARGET_URL', { TARGET_URL: 'hunter2' }, null],
   ])('fails and logs on invalid %s', async (_, invalid, url) => {
@@ -371,7 +379,7 @@ describe('scheduled handler', () => {
       expect.objectContaining({
         event: 'check.failed',
         errorCategory: 'storage',
-        targetUrl: loggedUrl,
+        targetUrl,
         outcome: 'network_error',
         errorName: 'RangeError',
         fetchErrorName: 'TypeError',

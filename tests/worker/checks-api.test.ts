@@ -298,6 +298,30 @@ describe('GET /api/v1/checks/:id', () => {
   )
 })
 
+describe('public target URL', () => {
+  // The configuration refuses these now, but a row may predate that rule.
+  it.each([
+    [
+      'https://admin:hunter2@target.test/anything?token=hunter2#hunter2',
+      'https://target.test/anything',
+    ],
+    ['http://hunter2@target.test:8080/a/b?', 'http://target.test:8080/a/b'],
+    ['https://target.test/anything#hunter2', 'https://target.test/anything'],
+    // Neither can be saved by the Worker, so nothing of them is repeated.
+    ['hunter2', ''],
+    ['data:text/plain,hunter2', ''],
+  ])('shows a stored %s as %j', async (stored, shown) => {
+    await getMonitor(env).saveCheck({ ...success, targetUrl: stored })
+
+    const [item] = (await list()).items
+    const detail = await (await request('/api/v1/checks/1')).json<CheckDetail>()
+
+    expect(item.targetUrl).toBe(shown)
+    expect(detail.targetUrl).toBe(shown)
+    expect(JSON.stringify([item, detail])).not.toContain('hunter2')
+  })
+})
+
 describe('unexpected storage errors', () => {
   const fail = async () => {
     throw new Error('disk full at /secret/path')

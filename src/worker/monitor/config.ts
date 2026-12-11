@@ -31,17 +31,22 @@ export function parseMonitorConfig(env: {
   }
 }
 
-// Messages name the variable only, so a rejected value is never logged.
+// The target is shown to anyone who reads the history, so it must be public.
+// Credentials, query strings and fragments are refused because they commonly
+// carry secrets. Messages name the variable only, so a rejected value is never
+// logged.
 function parseTargetUrl(value = ''): string {
   const url = URL.canParse(value) ? new URL(value) : null
   if (
     !url ||
     !['http:', 'https:'].includes(url.protocol) ||
     url.username ||
-    url.password
+    url.password ||
+    // Checked on the raw text: `search` and `hash` are empty for a bare mark.
+    /[?#]/.test(value)
   ) {
     throw new Error(
-      'TARGET_URL must be an http or https URL without credentials',
+      'TARGET_URL must be an http or https URL without credentials, a query string or a fragment',
     )
   }
   return value
