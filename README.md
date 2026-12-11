@@ -2,7 +2,7 @@
 
 Techmanion full-stack take-home assessment. A Cloudflare Worker checks `https://httpbin.org/anything` every five minutes with a fresh randomized JSON payload and saves each result. A React dashboard shows the results as they are saved, lets reviewers inspect the request and response, and recovers rows missed while the browser was disconnected.
 
-**Live demo:** <https://http-monitor.toheed-asghar.workers.dev> · **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Schema:** [SQL migration](src/worker/storage/migrations.ts)
+**Live demo:** <https://http-monitor.toheed-asghar.workers.dev> · **Source:** [GitHub repository](https://github.com/ToheedAsghar/http-monitor) · **Schema:** [SQL migrations](src/worker/storage/migrations.ts)
 
 **Current status:** The monitor and dashboard are deployed on Cloudflare Workers. The first deployment was made manually with Wrangler. Automated deployment from GitHub Actions first succeeded on `main` on 2026-12-11. See [Deployment](#deployment) and [what has been verified](#production-verification).
 
@@ -75,18 +75,18 @@ flowchart LR
 
 One Worker serves the dashboard assets and the API from the same origin. The scheduled handler makes the outbound check and hands the result to a single Durable Object, which inserts it into SQLite and then broadcasts it to the connected sockets.
 
-| Path                  | Contents                                                 |
-| --------------------- | -------------------------------------------------------- |
-| `src/worker/monitor/` | The checker and its configuration, in plain TypeScript   |
-| `src/worker/storage/` | Durable Object, queries, cursors and SQL migrations      |
-| `src/worker/routes/`  | REST and WebSocket routes                                |
-| `src/shared/`         | Response and event types used by both sides              |
-| `src/web/`            | Dashboard, API client, live connection logic and reducer |
-| `tests/`              | Tests for the `workerd` and `jsdom` environments         |
+| Path                  | Contents                                                       |
+| --------------------- | -------------------------------------------------------------- |
+| `src/worker/monitor/` | The checker and its configuration, in plain TypeScript         |
+| `src/worker/storage/` | Durable Object, queries, cursors, retention and SQL migrations |
+| `src/worker/routes/`  | REST and WebSocket routes                                      |
+| `src/shared/`         | Response and event types used by both sides                    |
+| `src/web/`            | Dashboard, API client, live connection logic and reducer       |
+| `tests/`              | Tests for the `workerd` and `jsdom` environments               |
 
 ### Dashboard
 
-A responsive table shows each check’s time in the viewer’s time zone, its outcome and HTTP status, and its duration. Each row has a keyboard-accessible **Details** button that loads the request JSON, response body, metadata and error. Payloads are rendered as text only. **Load older** pages back through history. Loading, empty, error and reconnecting states are shown, and rows stay on screen while reconnecting.
+A responsive table shows each check’s time in the viewer’s time zone, its outcome and HTTP status, and its duration. Each row has a keyboard-accessible **Details** button that loads the request JSON, response body, metadata and error. Payloads are rendered as text only. If retention has removed the body, the panel says “Response body expired”. If the whole record has been deleted since the row was loaded, it says that the check is no longer in the history, with no retry. **Load older** pages back through history. Loading, empty, error and reconnecting states are shown, and rows stay on screen while reconnecting.
 
 ### State management
 
@@ -121,10 +121,12 @@ Response types are in [`src/shared/checks.ts`](src/shared/checks.ts).
 | Endpoint                 | Purpose                                                                                                                                                                 |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/checks`     | Return summaries newest first by default. Support older pages with `before`, and reconnect catch-up with `after`. Default to 50 rows and cap each page at 100.          |
-| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown ID.                                                   |
+| `GET /api/v1/checks/:id` | Return the request JSON, response body and metadata, and error details for one check. Return `404` for an unknown or deleted ID.                                        |
 | `GET /api/v1/live`       | Upgrade to a WebSocket and send a `check.created` event containing the saved check summary. Return `426` without an upgrade, and `503` while 100 sockets are connected. |
 
-Summaries carry an ID, opaque cursor, target URL, check time, status, duration and outcome. The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist.
+The detail response has a boolean `responseBodyExpired`. It is `true` when a stored body was removed because of its age, and `responseBody` is then `null`. It is `false` when the body is present or none was ever stored. The recorded content type, size and truncation flag are kept. Summaries, lists and live events do not carry this field.
+
+Summaries carry an ID, opaque cursor, target URL, check time, status, duration and outcome. The list returns `{ items, nextCursor }`. With `after`, items are in ascending save order. `before` and `after` cannot be combined. Date filters are [deferred](#deferred-date-filters), and a request with `from` or `to` gets `400`. `nextCursor` continues in the same direction and is `null` when no more matching checks exist. A cursor keeps working after the check it came from has been deleted.
 
 Errors are `{ "error": { "code", "message" } }`: `400` for invalid input, `404` for a missing check, `426` for a live request that is not an upgrade, `503` for a live request beyond the connection limit, and `500` for an unexpected failure.
 
@@ -134,9 +136,21 @@ A text `ping` on the socket is answered with `pong` without waking a hibernating
 
 V1 has no `from` or `to` filters. Pages are ordered by save order, while a date range matches on check time, so a filtered request could scan and sort every matching row to return one page. The dashboard does not use date filters, so they wait for a design that keeps reads bounded.
 
+## Data retention
+
+Response bodies are useful for diagnosing recent failures, but they account for most of the storage. We keep bodies for seven days and keep check records for ninety days so the dashboard can still show longer-term latency and failure history. At the default five-minute cadence and 64 KiB response cap, seven days of response bodies is about 126 MiB before record and index overhead. Cleanup runs daily in bounded batches, so expiration is applied on the next cleanup pass.
+
+- The 126 MiB is a figure from the cap, 7 × 288 × 64 KiB, and not a measurement. It changes with `BODY_CAP_BYTES` and the schedule.
+- A body is removed once its check is **older than** 7 days, and a record once it is older than 90 days. A row exactly that old is kept.
+- Removing a body keeps the ID, check time, request JSON, outcome, status, duration, error and response metadata. Deleted IDs are not reused.
+- Cleanup follows the save in the scheduled handler, and runs even if the check or the save failed. It works once per UTC day. One invocation deletes at most 500 records and visits at most 500 more for body removal. While a backlog remains, each later invocation continues. Because the pass is daily, data can outlive its window by about a day.
+- It logs `retention.applied` with counts when it removes something, and `retention.failed` if it fails. A failure does not affect saving or live updates.
+
+The cleanup code is in [`src/worker/storage/retention.ts`](src/worker/storage/retention.ts). It writes one row per statement, and the schema has no index of the remaining bodies. In local `workerd`, a single statement that changed many large rows, or an index built over a few megabytes of existing rows, failed with `SQLITE_CANTOPEN`. Instead, cleanup remembers how far along the time index it has removed bodies, so it does not read those rows again.
+
 ## Database schema
 
-The migration is in [`src/worker/storage/migrations.ts`](src/worker/storage/migrations.ts). It stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. The timestamp index is kept for the deferred date filters and later latency analysis; no current query uses it. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`.
+The migrations are in [`src/worker/storage/migrations.ts`](src/worker/storage/migrations.ts). The table stores one row per completed attempt, including failures before an HTTP response. IDs record save order for stable cursor pagination. Cleanup uses the timestamp index, which is also there for the deferred date filters and later latency analysis. The Durable Object applies pending migrations when it starts and records their versions in `_sql_schema_migrations`. Migration 2 adds the `response_body_expired` column and leaves existing rows in place, marked as not expired.
 
 <details>
 <summary>SQLite schema</summary>
@@ -168,6 +182,10 @@ CREATE TABLE checks (
     )
 ) STRICT;
 CREATE INDEX checks_checked_at_idx ON checks (checked_at_ms);
+
+-- Migration 2
+ALTER TABLE checks ADD COLUMN response_body_expired INTEGER NOT NULL
+    DEFAULT 0 CHECK (response_body_expired IN (0, 1));
 ```
 
 </details>
@@ -176,11 +194,11 @@ CREATE INDEX checks_checked_at_idx ON checks (checked_at_ms);
 
 The **monitoring service** is the core component selected for comprehensive testing. It decides how to classify and record each request, so a bug there directly affects the accuracy of the dashboard. Its tests use local fixtures, a controlled clock and an abort signal, independently of the public upstream service.
 
-| Layer                              | What the tests cover                                                                                                                                                           |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Monitoring service**             | The randomized JSON POST, duration, successful and non-2xx responses, timeouts, network failures, body-read failures, streaming truncation and configuration validation.       |
-| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination and its read cost, save-before-broadcast and the live socket.      |
-| **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, loading, empty and error states, and focus. |
+| Layer                              | What the tests cover                                                                                                                                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Monitoring service**             | The randomized JSON POST, duration, successful and non-2xx responses, timeouts, network failures, body-read failures, streaming truncation and configuration validation.                                            |
+| **Worker and storage integration** | In local `workerd`: schema constraints, the scheduled handler, history and detail routes, cursor pagination and its read cost, save-before-broadcast, the live socket, and retention cutoffs, batches and failures. |
+| **React and live logic**           | In `jsdom`: merging, multi-page catch-up with a concurrent event, failed catch-up, heartbeat, backoff and cleanup, table, details, expired and deleted checks, loading, empty and error states, and focus.          |
 
 `npm run test -- --coverage` runs both projects and writes one Istanbul report to the terminal and to `coverage/`. Line and branch coverage of `src/worker/monitor/` must be at least 90%. Other code is reported without a threshold.
 
@@ -223,7 +241,7 @@ The `deploy` job in [the workflow](.github/workflows/ci.yml) runs only for a pus
 - Just before deploying, it checks that its commit is still the head of `main`. A superseded commit is skipped with a notice and the job succeeds. If the head cannot be read, the job fails without deploying.
 - One production deploy runs at a time, and a running one is not canceled. GitHub keeps only one pending deploy per concurrency group, so with several overlapping runs the deploy for the head of `main` can be canceled; to recover, use **Re-run** on that run’s deploy job.
 
-To undo a release, revert the commit on `main`, so the reverted code is tested and deployed in the same way. Saved checks stay in the Durable Object, and SQL migrations are not reversed.
+To undo a release, revert the commit on `main`, so the reverted code is tested and deployed in the same way. Saved checks stay in the Durable Object, and SQL migrations are not reversed. Migration 2 only adds a column, so the earlier code can still read and insert. Bodies and records that cleanup has removed do not come back.
 
 ### Production verification
 
@@ -264,5 +282,4 @@ To undo a release, revert the commit on `main`, so the reverted code is tested a
 - **Operations:** Alert on missed or failing scheduled runs, and check the live URL after each automated deploy.
 - **Optional assessment enhancement:** Consider rolling latency statistics, anomaly markers, a simple forecast and alerts once the core is verified. V1 includes no optional enhancement.
 - **Time-range browsing:** Add date filters whose reads stay bounded, and use them in the dashboard.
-- **Retention:** Measure payload sizes and storage growth before setting a retention window or archiving older bodies.
 - **More endpoints:** Move to one Durable Object per monitor if load or isolation requires it, with a shared read model for summaries.
