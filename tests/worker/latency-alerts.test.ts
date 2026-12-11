@@ -128,8 +128,6 @@ describe('scheduled latency alerts', () => {
         forecast: null,
       },
     ])
-    // Printed so the event can be inspected in the test output.
-    console.info(JSON.stringify(alerts()[0]))
   })
 
   it('alerts on an HTTP 503 during warm-up', async () => {
@@ -179,8 +177,6 @@ describe('scheduled latency alerts', () => {
         forecast: step.forecast,
       },
     ])
-    // Printed so the event can be inspected in the test output.
-    console.info(JSON.stringify(alerts()[0]))
     expect(logged()).not.toContain('private body')
   })
 
