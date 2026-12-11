@@ -59,7 +59,9 @@ describe('LatencyChart', () => {
     const row = rowWith(await openTable(), '3,000 ms')
     expect(row.textContent).toContain('Success · 200')
     expect(row.textContent).toContain('Above the chart scale of 250 ms')
-    expect(row.textContent).toContain('Slower than the rolling mean + 3 SD')
+    expect(row.textContent).toContain(
+      'Slower than the rolling mean + 3 standard deviations',
+    )
     expect(row.textContent).toContain('Above the estimated prediction band')
   })
 

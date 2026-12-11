@@ -154,7 +154,7 @@ describe('LatencyPanel', () => {
 
     expect(newest.textContent).toContain('Failed: Timeout after 5,000 ms')
     expect(oldest.textContent).toContain(
-      'Slower than the rolling mean + 3 SD (mean 110 ms, SD 8 ms)',
+      'Slower than the rolling mean + 3 standard deviations (mean 110 ms, standard deviation 8 ms)',
     )
     expect(oldest.textContent).toContain(
       'Above the estimated prediction band (upper 144 ms)',

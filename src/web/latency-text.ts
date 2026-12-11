@@ -42,10 +42,12 @@ function reasonText(point: LatencyPoint, reason: LatencyAlertReason): string {
         point.statusCode === null ? '' : ` (HTTP ${point.statusCode})`
       return `Failed: ${OUTCOMES[point.outcome]}${status} after ${formatMs(point.durationMs)}`
     }
-    case 'above_mean':
+    case 'above_mean': {
+      const description = 'Slower than the rolling mean + 3 standard deviations'
       return mean === null || standardDeviation === null
-        ? 'Slower than the rolling mean + 3 SD'
-        : `Slower than the rolling mean + 3 SD (mean ${formatMs(mean)}, SD ${formatMs(standardDeviation)})`
+        ? description
+        : `${description} (mean ${formatMs(mean)}, standard deviation ${formatMs(standardDeviation)})`
+    }
     case 'above_forecast':
       return upper === null || upper === undefined
         ? 'Above the estimated prediction band'
